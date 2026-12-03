@@ -418,7 +418,7 @@ function thMon(ym){ if(!ym) return '—'; return TH_MON[+ym.slice(5,7)-1]+' '+St
 </script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.1.0';
+const VERSION='v1.2.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycby1xw1Xm2yQ1vT2_xm-Jllnam9GHvszDeG3O6crK9l8kCmOo8sxxqSb_tbYLh44rASa8A/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',SELM='',UP=null,TXF={q:'',mon:'',type:'',cat:'',ops:'all',n:300},CH={};
@@ -528,6 +528,7 @@ const PAGES=[
  {id:'flow',ic:'💸',t:'รายรับ–รายจ่าย',admin:1},
  {id:'fixed',ic:'🧾',t:'ค่าใช้จ่ายคงที่',admin:1},
  {id:'accounts',ic:'🏦',t:'ยอดรายบัญชี',admin:1},
+ {id:'plans',ic:'📝',t:'แผน / สิ่งที่ต้องทำ',admin:1,badge2:1},
  {sec:'ข้อมูล'},
  {id:'ledger',ic:'📒',t:'สมุดเงินสด'},
  {id:'upload',ic:'⬆️',t:'อัปโหลด 401 / 407'},
@@ -545,7 +546,8 @@ function render(){
   if(li&&PAGES.find(p=>p.id===CUR&&p.admin)&&!ad)CUR='upload';
   const pend=li?D.tx.filter(t=>t.category===CAT.PEND).length:0;
   $('nav').innerHTML=li?PAGES.map(p=>{if(p.admin&&!ad)return '';if(p.sec)return '<div class="sec">'+p.sec+'</div>';
-    return '<button class="'+(CUR===p.id?'on':'')+'" onclick="go(\''+p.id+'\')">'+p.ic+' '+p.t+(p.badge&&pend?'<span class="cnt">'+pend+'</span>':'')+'</button>'}).join(''):'';
+    const od=p.badge2?planOverdue():0;
+    return '<button class="'+(CUR===p.id?'on':'')+'" onclick="go(\''+p.id+'\')">'+p.ic+' '+p.t+(p.badge&&pend?'<span class="cnt">'+pend+'</span>':'')+(od?'<span class="cnt" style="background:#fecaca;color:#7f1d1d">'+od+'</span>':'')+'</button>'}).join(''):'';
   $('usr').innerHTML=li?'<b>'+esc(W.name)+'</b> · '+(ad?'ผู้บริหาร':'การเงิน')+'<br><a href="#" onclick="logout();return false">ออกจากระบบ</a>':'';
   $('sess').innerHTML=li?'PIN หมดอายุ '+new Date(W.sessionUntil).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'})+' น.<br>จำเครื่องถึง '+new Date(W.deviceUntil).toLocaleDateString('th-TH',{day:'numeric',month:'short'}):'';
   if(!li){$('ttl').textContent='เงินคงเหลือประจำวัน';
@@ -553,7 +555,7 @@ function render(){
     return;}
   const pg=PAGES.find(p=>p.id===CUR)||PAGES[1];$('ttl').textContent=pg.ic+' '+pg.t;
   if(DASH_PAGES.includes(CUR)&&!X){$('page').innerHTML='<div class="card"><h3>ยังไม่มีข้อมูล</h3><p class="hint">ให้การเงินอัปโหลดไฟล์ 401 และ 407 ของเดือนแรกที่หน้า “อัปโหลด 401 / 407”</p><button class="btn s" onclick="go(\'upload\')">ไปหน้าอัปโหลด</button></div>';return}
-  ({dash:pDash,monthly:pMonthly,flow:pFlow,fixed:pFixed,accounts:pAccounts,ledger:pLedger,upload:pUpload,check:pCheck,cats:pCats,set:pSet})[CUR]();
+  ({plans:pPlans,dash:pDash,monthly:pMonthly,flow:pFlow,fixed:pFixed,accounts:pAccounts,ledger:pLedger,upload:pUpload,check:pCheck,cats:pCats,set:pSet})[CUR]();
 }
 function monthBar(){
   const ms=X.months.slice().reverse();
@@ -582,6 +584,7 @@ function pDash(){
     '<div class="kpi">รายรับเทียบจุดคุ้มทุน '+mm(X.S.BE)+' ล้าน/เดือน'+(B.full?'<span class="v '+cls(B.full.gap)+'">'+sm(B.full.gap)+'<small>ล้าน · '+thMon(B.full.month)+'</small></span>':'<span class="v">—</span>')+
       '<div class="bebar"><i style="width:'+Math.min(100,B.cur_pct*100).toFixed(1)+'%"></i></div><div class="n">'+curT()+' ได้แล้ว '+mm(B.cur_rec)+' ล้าน ('+pc(B.cur_pct)+')</div></div>'+
   '</div>';
+  h+=planDashCard();
   h+='<div class="card"><h3>เงินคงเหลือรายวัน</h3><p class="sub">ล้านบาท · ยอดสิ้นวันทุกวันทำการ จากรายงาน 407</p><div class="chart"><canvas id="cTrend"></canvas></div></div>';
   h+='<div class="card"><h3>รับเข้า–จ่ายออกรายวัน</h3><p class="sub">บาท · จากสมุดเงินสด 401 ไม่นับเงินรับฝาก การนำส่ง และรายการหักกลบ</p><div class="chart sm"><canvas id="cFlow"></canvas></div></div>';
   h+='<div class="card"><h3>ประเด็นสำหรับผู้บริหาร</h3><p class="sub">คำนวณจากข้อมูลที่อัปโหลด ถึง '+dTh(K.last)+'</p><ul class="ins">'+insights().map(s=>'<li>'+s+'</li>').join('')+'</ul></div>';
@@ -607,6 +610,7 @@ function insights(){
   if(K.old_bills)out.push('<b>จ่ายบิลเดือนก่อน</b> รายจ่ายเดือนนี้ที่เป็นบิลเดือนก่อนหน้า '+mm(K.old_bills)+' ล้านบาท'+(K.very_old_bills?' ในนั้นเป็นบิลตั้งแต่ '+thMon(K.cutoff)+' ลงไป '+b0(K.very_old_bills)+' บาท':''));
   out.push('<b>จ่ายค่ายาและวัสดุการแพทย์</b> '+mm(K.drug)+' ล้านบาท'+(K.prev?' ('+prevT()+' '+mm(K.prev_drug)+' ล้าน)':'')+' ให้ผู้ขาย '+K.drug_vendors+' ราย ควรดูคู่กับยอดเจ้าหนี้ยาคงค้าง');
   if(K.uc_idle)out.push('<b>เงินพักในบัญชี ธกส.เงินUC</b> '+b0(K.uc_idle)+' บาท ยังไม่โอนเข้าบัญชีเงินบำรุง · ธกส-เงินบำรุงถือ '+pc(K.main_share)+' ของเงินใช้ได้จริง');
+  const od=planOverdue();if(od)out.push('<b>มีแผน/งานเลยกำหนด '+od+' รายการ</b> — <a href="#" onclick="go(\'plans\');return false">ดูแผน / สิ่งที่ต้องทำ</a>');
   if(K.pending)out.push('<b>ยังมี '+K.pending+' รายการรอจัดหมวด</b> ตัวเลขตามหมวดอาจยังไม่ครบ — <a href="#" onclick="go(\'cats\');return false">ไปจัดหมวด</a>');
   return out;
 }
@@ -853,6 +857,79 @@ function addRule(){
 }
 function toggleRule(id,a){api('updateRule',[TOKEN,id,{active:a}]).then(()=>render()).catch(e=>toast(e.message))}
 function delRule(id){if(confirm('ลบกฎนี้?'))api('deleteRule',[TOKEN,id]).then(()=>render()).catch(e=>toast(e.message))}
+
+
+/* ===================== หน้า: แผน / สิ่งที่ต้องทำ (v1.2.0) ===================== */
+const PK=['งานที่ต้องทำ','แผนรับเงิน','แผนจ่ายเงิน'],PS=['รอดำเนินการ','กำลังดำเนินการ','เสร็จแล้ว','ยกเลิก'];
+let PF={kind:'',show:'open',q:''};
+const todayStr=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const addDays=(s,n)=>{const d=new Date(s+'T00:00:00');d.setDate(d.getDate()+n);return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const isOpen=p=>p.status==='รอดำเนินการ'||p.status==='กำลังดำเนินการ';
+function planOverdue(){return ((D&&D.plans)||[]).filter(p=>isOpen(p)&&p.due&&p.due<todayStr()).length}
+function planBucket(p){if(!isOpen(p))return p.status;if(!p.due)return 'ไม่กำหนดวัน';const t=todayStr();return p.due<t?'เลยกำหนด':p.due<=addDays(t,7)?'ภายใน 7 วัน':'ต่อไป'}
+/* คาดการณ์เงินใช้ได้จริง = ยอดล่าสุดจาก 407 + แผนรับ − แผนจ่าย ที่ยังไม่เสร็จ (ตามวันที่กำหนด) */
+function forecast(days){
+  if(!X)return null;const base=X.K.usable_end,start=X.K.last,end=addDays(todayStr(),days);
+  const items=(D.plans||[]).filter(p=>isOpen(p)&&p.kind!=='งานที่ต้องทำ'&&p.amount&&p.due&&p.due<=end).sort((a,b)=>a.due<b.due?-1:1);
+  let bal=base;const rows=items.map(p=>{bal+=(p.kind==='แผนรับเงิน'?1:-1)*p.amount;return Object.assign({bal,late:p.due<todayStr()},p)});
+  const rec=items.filter(p=>p.kind==='แผนรับเงิน').reduce((s,p)=>s+p.amount,0),pay=items.filter(p=>p.kind==='แผนจ่ายเงิน').reduce((s,p)=>s+p.amount,0);
+  const low=rows.reduce((m,r)=>Math.min(m,r.bal),base);
+  return {base,start,end,rows,rec,pay,final:base+rec-pay,low};
+}
+function planDashCard(){
+  const ps=(D.plans||[]).filter(isOpen),od=ps.filter(p=>p.due&&p.due<todayStr()),wk=ps.filter(p=>planBucket(p)==='ภายใน 7 วัน'),F=forecast(30);
+  if(!ps.length)return '<div class="card"><h3>แผน / สิ่งที่ต้องทำ</h3><p class="hint" style="margin:0">ยังไม่มีรายการ — <a href="#" onclick="go(\'plans\');return false">เพิ่มแผนหรืองานที่ต้องติดตาม</a></p></div>';
+  return '<div class="card"><div class="row"><h3 style="flex:1">แผน / สิ่งที่ต้องทำ</h3><button class="btn s" onclick="go(\'plans\')">ดูทั้งหมด</button></div>'+
+    '<div class="kpis" style="margin:8px 0 6px">'+kpi('ยังไม่เสร็จ',ps.length,'รายการ','')+kpi('เลยกำหนด','<span class="'+(od.length?'neg':'')+'">'+od.length+'</span>','รายการ','')+kpi('ครบกำหนดใน 7 วัน',wk.length,'รายการ','')+
+    (F&&F.rows.length?kpi('คาดการณ์เงินใช้ได้จริง 30 วัน',mm(F.final),'ล้านบาท','แผนรับ +'+mm(F.rec)+' · แผนจ่าย −'+mm(F.pay)+' ล้าน',1):'')+'</div>'+
+    (od.concat(wk).slice(0,6).map(p=>'<div style="padding:6px 0;border-top:1px solid #e9eef8">'+kindPill(p)+' '+esc(p.title)+(p.amount?' · <b>'+b0(p.amount)+'</b> บาท':'')+' <span class="hint">· '+dTh(p.due)+(p.owner?' · '+esc(p.owner):'')+'</span>'+(p.due<todayStr()?' <span class="pill p">เลยกำหนด</span>':'')+'</div>').join(''))+'</div>';
+}
+function kindPill(p){return '<span class="pill '+(p.kind==='แผนรับเงิน'?'r':p.kind==='แผนจ่ายเงิน'?'p':'b')+'">'+(p.kind==='งานที่ต้องทำ'?'งาน':p.kind==='แผนรับเงิน'?'รับ':'จ่าย')+'</span>'}
+function pPlans(){
+  const all=(D.plans||[]),qs=PF.q.trim().toLowerCase();
+  const list=all.filter(p=>(!PF.kind||p.kind===PF.kind)&&(PF.show==='all'||(PF.show==='open'?isOpen(p):!isOpen(p)))&&(!qs||(p.title+' '+p.owner+' '+p.note).toLowerCase().includes(qs)));
+  const order=['เลยกำหนด','ภายใน 7 วัน','ต่อไป','ไม่กำหนดวัน','เสร็จแล้ว','ยกเลิก'];
+  const groups=order.map(g=>[g,list.filter(p=>planBucket(p)===g).sort((a,b)=>g==='เสร็จแล้ว'?(a.doneAt<b.doneAt?1:-1):((a.due||'9')<(b.due||'9')?-1:1))]).filter(x=>x[1].length);
+  let h='<div class="tools"><button class="btn" onclick="editPlan()">+ เพิ่มรายการ</button><input type="search" placeholder="ค้นหาเรื่อง ผู้รับผิดชอบ หมายเหตุ" value="'+esc(PF.q)+'" oninput="PF.q=this.value;drawPlans()" id="pq">'+
+    '<select onchange="PF.kind=this.value;render()">'+opt(PK,PF.kind,'ทุกประเภท')+'</select>'+
+    '<div class="seg">'+[['open','ยังไม่เสร็จ'],['done','เสร็จ/ยกเลิก'],['all','ทั้งหมด']].map(([v,l])=>'<button class="'+(PF.show===v?'on':'')+'" onclick="PF.show=\''+v+'\';render()">'+l+'</button>').join('')+'</div></div>';
+  h+='<div id="plist">'+(groups.length?groups.map(([g,ps])=>'<div class="card"><h3 class="'+(g==='เลยกำหนด'?'neg':'')+'">'+g+' ('+ps.length+')</h3><div class="scroll"><table><thead><tr><th style="width:34px"></th><th>เรื่อง</th><th>ประเภท</th><th class="n">จำนวนเงิน</th><th>กำหนด</th><th>ผู้รับผิดชอบ</th><th>สถานะ</th><th></th></tr></thead><tbody>'+
+    ps.map(p=>'<tr'+(isOpen(p)?'':' style="opacity:.6"')+'><td><input type="checkbox" style="width:18px;height:18px" title="ทำเครื่องหมายว่าเสร็จ"'+(p.status==='เสร็จแล้ว'?' checked':'')+' onchange="toggleDone('+q(p.id)+',this.checked)"></td>'+
+      '<td><b>'+esc(p.title)+'</b>'+(p.note?'<div class="hint">'+esc(p.note)+'</div>':'')+'</td><td>'+kindPill(p)+'</td><td class="n">'+(p.amount!=null?b0(p.amount):'')+'</td><td>'+(p.due?dTh(p.due):'—')+'</td><td>'+esc(p.owner)+'</td>'+
+      '<td><span class="pill '+(p.status==='เสร็จแล้ว'?'r':p.status==='กำลังดำเนินการ'?'w':'')+'">'+esc(p.status)+'</span>'+(p.doneAt?'<div class="hint">'+esc(p.doneAt.slice(0,10))+'</div>':'')+'</td>'+
+      '<td style="white-space:nowrap"><button class="btn s" onclick="editPlan('+q(p.id)+')">แก้ไข</button></td></tr>').join('')+'</tbody></table></div></div>').join('')
+    :'<div class="card hint">ไม่มีรายการ'+(all.length?'ตามตัวกรอง':' — กด “+ เพิ่มรายการ” เพื่อเริ่ม')+'</div>')+'</div>';
+  const F=forecast(90);
+  if(F){h+='<div class="card"><h3>คาดการณ์เงินใช้ได้จริงจากแผนรับ–จ่าย (90 วัน)</h3><p class="sub">เริ่มจากเงินใช้ได้จริง '+mm(F.base)+' ล้าน ณ '+dTh(F.start)+' (ข้อมูล 407 ล่าสุด) แล้วบวกแผนรับ/หักแผนจ่ายที่ยังไม่เสร็จตามวันที่กำหนด · ไม่รวมรายรับ-รายจ่ายประจำที่ไม่ได้ใส่เป็นแผน</p>'+
+    (F.rows.length?'<div class="kpis">'+kpi('แผนรับ','+'+mm(F.rec),'ล้านบาท','')+kpi('แผนจ่าย','−'+mm(F.pay),'ล้านบาท','')+kpi('คงเหลือหลังทำตามแผน',mm(F.final),'ล้านบาท','ต่ำสุดระหว่างทาง '+mm(F.low)+' ล้าน',1)+'</div>'+
+     '<div class="scroll"><table><thead><tr><th>วันที่</th><th>เรื่อง</th><th class="n">รับ</th><th class="n">จ่าย</th><th class="n">คงเหลือคาดการณ์</th></tr></thead><tbody>'+
+     F.rows.map(r=>'<tr><td>'+dTh(r.due)+(r.late?' <span class="pill p">เลยกำหนด</span>':'')+'</td><td>'+esc(r.title)+'</td><td class="n pos">'+(r.kind==='แผนรับเงิน'?b0(r.amount):'')+'</td><td class="n neg">'+(r.kind==='แผนจ่ายเงิน'?b0(r.amount):'')+'</td><td class="n"><b>'+b0(r.bal)+'</b></td></tr>').join('')+'</tbody></table></div>'
+     :'<p class="hint">ยังไม่มีแผนรับ/จ่ายเงินที่ยังไม่เสร็จใน 90 วัน</p>')+'</div>';}
+  $('page').innerHTML=h;
+  if(document.activeElement!==$('pq')&&PF.q){const e=$('pq');e.focus();e.setSelectionRange(e.value.length,e.value.length)}
+}
+function drawPlans(){const v=PF.q;pPlans();const e=$('pq');if(e){e.focus();e.setSelectionRange(v.length,v.length)}}
+function editPlan(id){
+  const p=(D.plans||[]).find(x=>x.id===id)||{kind:'งานที่ต้องทำ',status:'รอดำเนินการ',due:''};
+  modal('<h3>'+(id?'แก้ไขรายการ':'เพิ่มแผน / สิ่งที่ต้องทำ')+'</h3>'+
+    '<label>ประเภท</label><div class="seg" id="pk">'+PK.map(k=>'<button type="button" class="'+(p.kind===k?'on':'')+'" onclick="[...this.parentNode.children].forEach(b=>b.classList.remove(\'on\'));this.classList.add(\'on\');pkHint()">'+k+'</button>').join('')+'</div>'+
+    '<label>เรื่อง</label><input id="pt" value="'+esc(p.title||'')+'" placeholder="เช่น ติดตามเงิน สปสช. งวด ต.ค., จ่าย ฉ.11 งวด ก.ย.">'+
+    '<div class="grid2" style="gap:0 12px"><div><label id="pal">จำนวนเงิน (บาท)</label><input id="pa" type="number" min="0" step="0.01" value="'+(p.amount!=null?p.amount:'')+'"></div>'+
+    '<div><label id="pdl">กำหนด</label><input id="pd" type="date" value="'+esc(p.due||'')+'"></div></div>'+
+    '<div class="grid2" style="gap:0 12px"><div><label>ผู้รับผิดชอบ</label><input id="po" value="'+esc(p.owner||'')+'" placeholder="เช่น การเงิน, ประกัน"></div>'+
+    '<div><label>สถานะ</label><select id="ps">'+opt(PS,p.status)+'</select></div></div>'+
+    '<label>หมายเหตุ</label><textarea id="pn" rows="3" style="min-height:64px">'+esc(p.note||'')+'</textarea>'+
+    '<div class="row" style="margin-top:14px"><button class="btn" onclick="savePlan('+(id?q(id):"''")+')">บันทึก</button>'+(id?'<button class="btn d" onclick="delPlan('+q(id)+')">ลบ</button>':'')+'<span style="flex:1"></span><button class="btn gh" onclick="closeModal()">ปิด</button></div><div id="pm"></div>',true);
+  pkHint();setTimeout(()=>$('pt').focus(),50);
+}
+function pkVal(){const b=[...$('pk').children].find(x=>x.classList.contains('on'));return b?b.textContent:'งานที่ต้องทำ'}
+function pkHint(){const k=pkVal(),m=k!=='งานที่ต้องทำ';$('pal').textContent='จำนวนเงิน (บาท)'+(m?' *':' — ไม่บังคับ');$('pdl').textContent=k==='แผนรับเงิน'?'วันที่คาดว่าจะได้รับ *':k==='แผนจ่ายเงิน'?'วันที่ต้องจ่าย *':'กำหนดเสร็จ'}
+function savePlan(id){
+  const r={id:id||'',kind:pkVal(),title:$('pt').value.trim(),amount:$('pa').value,due:$('pd').value,owner:$('po').value.trim(),status:$('ps').value,note:$('pn').value.trim()};
+  api('savePlanItem',[TOKEN,r]).then(()=>{closeModal();toast('บันทึกแล้ว');render()}).catch(e=>msgEl('pm',e.message));
+}
+function delPlan(id){if(confirm('ลบรายการนี้?'))api('deletePlanItem',[TOKEN,id]).then(()=>{closeModal();render()}).catch(e=>msgEl('pm',e.message))}
+function toggleDone(id,on){const p=D.plans.find(x=>x.id===id);if(!p)return;api('savePlanItem',[TOKEN,Object.assign({},p,{status:on?'เสร็จแล้ว':'รอดำเนินการ'})]).then(()=>{toast(on?'ทำเครื่องหมายว่าเสร็จแล้ว':'เปิดรายการอีกครั้ง');render()}).catch(e=>{toast(e.message);render()})}
 
 /* ===================== หน้า: ผู้ใช้และตั้งค่า ===================== */
 function pSet(){

@@ -3,12 +3,13 @@
  * VERSION 1.1.0 — หน้าเว็บบน GitHub Pages + GAS เป็น JSON API (doPost) + Google Sheet เก็บข้อมูล
  * 1.1.0: รับไฟล์ผ่านโฟลเดอร์ Google Drive — ตรวจวันละครั้ง (07:00) + ปุ่มประมวลผลทันที + อีเมลสรุปถึง ผอ.
  *        ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
+ * 1.2.0: แผน / สิ่งที่ต้องทำ (ชีต Plans — ผู้บริหารเท่านั้น) + แผนรับ-จ่ายเงินสำหรับคาดการณ์เงินคงเหลือ
  * การเงิน: อัปโหลดไฟล์ 401/407 (หน้าเว็บอ่านไฟล์ในเบราว์เซอร์ แล้วส่งข้อมูลที่จัดแล้วมาเก็บ)
  * ผอ. (admin): ดู dashboard ได้คนเดียว + จัดการผู้ใช้/ตั้งค่า
  * Login: Gmail + OTP ทางอีเมล → จำเครื่อง 30 วัน → PIN 6 หลัก ทุก 8 ชั่วโมง
  * วิธีติดตั้ง: ดู README.md
  */
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const TZ = 'Asia/Bangkok';
 const APP = 'Dashboard เงินคงเหลือ รพ.ร้องกวาง';
 
@@ -22,13 +23,15 @@ const S = {
              k:['ts','month','by','file401','file407','ntx','ndays','first','last','issues','source']},
   Rules:    {h:['id','รับ/จ่าย','คำค้น (regex)','หมวด','หมายเหตุ','ใช้งาน','เพิ่มโดย','เวลา'], k:['id','type','pattern','category','note','active','by','ts']},
   Overrides:{h:['id รายการ','หมวด','รายการ (อ้างอิง)','กำหนดโดย','เวลา'], k:['id','category','item','by','ts']},
+  Plans:    {h:['id','ประเภท','เรื่อง','จำนวนเงิน','กำหนด','สถานะ','ผู้รับผิดชอบ','หมายเหตุ','บันทึกโดย','แก้ไขล่าสุด','เสร็จเมื่อ'],
+             k:['id','kind','title','amount','due','status','owner','note','by','ts','doneAt']},
   Users:    {h:['อีเมล','ชื่อ','บทบาท','ใช้งาน','pinHash','pinSalt','pinFail','pinSetAt'], k:['email','name','role','active','pinHash','pinSalt','pinFail','pinSetAt']},
   Devices:  {h:['tokenHash','อีเมล','จำเครื่องถึง(ms)','PIN ถึง(ms)','OTP ยืนยันเมื่อ(ms)','สร้างเมื่อ','ใช้ล่าสุด'], k:['tokenHash','email','deviceUntil','sessionUntil','otpAt','created','lastUsed']},
   AuditLog: {h:['เวลา','ผู้ใช้','การกระทำ','รายละเอียด'], k:['ts','email','action','detail']}
 };
 const TEXT_COLS = {Tx:['id','date','type','doc','item','vendor','period','month'], Bal:['date','account','group','month'], Days:['date','month'],
-  Uploads:['month','first','last','file401','file407'], Rules:['id','pattern'], Overrides:['id']};
-const DT_KEYS = ['ts','created','lastUsed','pinSetAt'];
+  Uploads:['month','first','last','file401','file407'], Rules:['id','pattern'], Overrides:['id'], Plans:['id','due','doneAt']};
+const DT_KEYS = ['ts','created','lastUsed','pinSetAt','doneAt'];
 const ROLES = {admin:'ผู้บริหาร (ดู dashboard)', finance:'การเงิน (อัปโหลด)'};
 
 function setup() {
@@ -59,7 +62,7 @@ function doGet() {
 /* ---------- JSON API ---------- */
 function doPost(e) {
   const API = {requestOtp, verifyOtp, setPin, unlock, whoami, logout, forgetDevice, loadAll, getAudit,
-    saveMonth, deleteMonth, processDriveNow, setOverride, clearOverride, addRule, updateRule, deleteRule,
+    saveMonth, deleteMonth, processDriveNow, savePlanItem, deletePlanItem, setOverride, clearOverride, addRule, updateRule, deleteRule,
     addUser, updateUser, deleteUser, resetPin, saveSettings, forceLogoutAll};
   let out;
   try {
@@ -215,6 +218,8 @@ function boot_(u){
   out.drive = driveInfo_();
   if (admin) {
     out.bal = rows_('Bal').map(r=>({date:str_(r.date),account:r.account,group:r.group,balance:num_(r.balance)}));
+    out.plans = rows_('Plans').map(r=>({id:str_(r.id),kind:str_(r.kind),title:str_(r.title),amount:r.amount===''?null:num_(r.amount),due:str_(r.due),
+      status:str_(r.status)||'รอดำเนินการ',owner:str_(r.owner),note:str_(r.note),by:str_(r.by),ts:str_(r.ts),doneAt:str_(r.doneAt)}));
     out.users = rows_('Users').map(r=>({email:r.email,name:r.name,role:r.role,active:isTrue_(r.active),hasPin:!!r.pinHash}));
   }
   return out;
@@ -491,4 +496,40 @@ function mailReport_(rep){
   const subj = rep.processed.length ? 'อัปเดตเงินคงเหลือ '+rep.processed.map(x=>thMon_(x.month)).join(', ')+(rep.processed.some(x=>x.issues.length)?' — มีจุดไม่ลงตัว':' — ลงตัว')
     : 'CashDash: ไฟล์ในโฟลเดอร์ Drive ยังประมวลผลไม่ได้';
   MailApp.sendEmail({to:to, subject:subj, htmlBody:h});
+}
+
+/* ======================= แผน / สิ่งที่ต้องทำ (v1.2.0 — ผู้บริหารเท่านั้น) ======================= */
+const PLAN_KINDS = ['งานที่ต้องทำ','แผนรับเงิน','แผนจ่ายเงิน'], PLAN_STATUS = ['รอดำเนินการ','กำลังดำเนินการ','เสร็จแล้ว','ยกเลิก'];
+function ensure_(n){
+  const ss = SpreadsheetApp.getActiveSpreadsheet(); let sh = ss.getSheetByName(n);
+  if (!sh) { sh = ss.insertSheet(n); sh.getRange(1,1,1,S[n].h.length).setValues([S[n].h]).setFontWeight('bold'); sh.setFrozenRows(1); }
+  return sh;
+}
+function savePlanItem(token, p){
+  const u = auth_(token,['admin']); p = p || {};
+  const kind = str_(p.kind), title = str_(p.title), due = str_(p.due), status = str_(p.status) || 'รอดำเนินการ';
+  if (PLAN_KINDS.indexOf(kind)<0) err_('เลือกประเภท');
+  if (!title) err_('ใส่เรื่อง');
+  if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) err_('วันที่กำหนดไม่ถูกต้อง');
+  if (PLAN_STATUS.indexOf(status)<0) err_('สถานะไม่ถูกต้อง');
+  const amt = (p.amount===''||p.amount==null) ? '' : Number(p.amount);
+  if (amt!=='' && !(isFinite(amt) && amt>=0)) err_('จำนวนเงินไม่ถูกต้อง');
+  if (kind!=='งานที่ต้องทำ' && amt==='') err_('แผนรับ/จ่ายเงินต้องใส่จำนวนเงิน');
+  if (kind!=='งานที่ต้องทำ' && !due) err_('แผนรับ/จ่ายเงินต้องใส่วันที่คาดว่าจะรับ/จ่าย');
+  return lock_(() => {
+    ensure_('Plans');
+    const now = nowTxt_();
+    const x = p.id ? find_('Plans','id',str_(p.id)) : null;
+    const o = x || {id:'P'+Date.now().toString(36)};
+    const wasDone = x && x.status==='เสร็จแล้ว';
+    Object.assign(o, {kind:kind, title:title.slice(0,300), amount:amt, due:due, status:status, owner:str_(p.owner).slice(0,100), note:str_(p.note).slice(0,1000), by:u.email, ts:now,
+      doneAt: status==='เสร็จแล้ว' ? (wasDone ? str_(x.doneAt) : now) : ''});
+    if (x) write_('Plans', o); else append_('Plans', [o]);
+    audit_(u.email, x?'แก้แผน':'เพิ่มแผน', kind+' · '+title.slice(0,80)+' · '+status);
+    return {ok:true, data:boot_(u)};
+  });
+}
+function deletePlanItem(token, id){
+  const u = auth_(token,['admin']);
+  return lock_(() => { const x = find_('Plans','id',str_(id)); if (!x) err_('ไม่พบรายการ'); delRow_('Plans', x._r); audit_(u.email,'ลบแผน',x.title); return {ok:true, data:boot_(u)}; });
 }
