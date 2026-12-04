@@ -576,7 +576,7 @@ function thMon(ym){ if(!ym) return '—'; return TH_MON[+ym.slice(5,7)-1]+' '+St
 </script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.3.0';
+const VERSION='v1.3.1';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycby1xw1Xm2yQ1vT2_xm-Jllnam9GHvszDeG3O6crK9l8kCmOo8sxxqSb_tbYLh44rASa8A/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',SELM='',UP=null,TXF={q:'',mon:'',type:'',cat:'',ops:'all',n:300},CH={};
@@ -904,7 +904,7 @@ function driveCard(){
   const v=D.drive||{};
   if(!v.ready)return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><div class="msg wn">ยังไม่ได้ตั้งค่าโฟลเดอร์ — ผู้ดูแลต้องเปิด Drive API ใน Apps Script แล้วรัน setup ใหม่ (ดู README)</div></div>';
   const L=v.last;
-  return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><p class="sub">การเงินวางไฟล์ 401 และ 407 ของเดือนเดียวกันใน <a href="'+esc(v.url)+'" target="_blank" rel="noopener">โฟลเดอร์รับไฟล์</a> · ระบบตรวจทุกวัน 07:00 น. บันทึกข้อมูล ย้ายไฟล์ไปโฟลเดอร์ “ประมวลผลแล้ว” และส่งอีเมลสรุปถึง ผอ.</p>'+
+  return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><p class="sub">การเงินวางไฟล์ 401 และ 407 ของเดือนเดียวกันใน <a href="'+esc(v.url)+'" target="_blank" rel="noopener">โฟลเดอร์รับไฟล์</a> · กด <b>ประมวลผลตอนนี้</b> เมื่อต้องการอ่านไฟล์ ระบบบันทึกข้อมูล ย้ายไฟล์ไปโฟลเดอร์ “ประมวลผลแล้ว” และส่งอีเมลสรุปถึง ผอ. (ไม่มีการอ่านอัตโนมัติ)</p>'+
     '<div class="row"><b>ไฟล์รอประมวลผล '+v.files.length+' ไฟล์</b><span style="flex:1"></span><button class="btn s" onclick="runDrive()"'+(v.files.length?'':' disabled')+'>▶ ประมวลผลตอนนี้</button></div>'+
     (v.files.length?'<ul style="margin:6px 0 0;padding-left:1.2em">'+v.files.map(f=>'<li>'+esc(f.name)+' <span class="hint">· แก้ไขล่าสุด '+esc(f.updated)+'</span></li>').join('')+'</ul>':'')+
     (L?'<div class="hint" style="margin-top:8px">รอบล่าสุด '+esc(L.ts)+' · '+esc(L.by)+(L.processed&&L.processed.length?' · บันทึก '+L.processed.map(thMon).join(', '):'')+
@@ -1146,7 +1146,7 @@ function hbars(rows,color){
   return '<div class="bars">'+rows.map((r,i)=>'<div class="it"><div class="lb"><span>'+esc(r.label)+'</span><b>'+b0(r.amount)+'</b></div><div class="tr"><i style="width:'+(Math.max(0,r.amount)/mx*100).toFixed(1)+'%;background:'+(r.color||(i===0?color:'#93a5c4'))+'"></i></div><div class="ft">'+(r.share!=null?pc(r.share):'')+(r.note?' · '+r.note:'')+'</div></div>').join('')+'</div>';
 }
 function selBox(lab,arr,val,fn){return '<div class="tools" style="align-items:center"><span class="hint">'+lab+'</span><select style="width:auto" onchange="'+fn+'(this.value)">'+opt(arr,val)+'</select></div>'}
-function noM(what){return '<div class="card"><h3>ยังไม่มีข้อมูล'+what+'</h3><p class="hint" style="line-height:1.8">วางไฟล์ “รายงานเงินคงเหลือ, รายงานรับ-จ่ายเงินบำรุง และหนี้สิน” ของการเงิน (ไฟล์เดิม ไม่ต้องปรับรูปแบบ) ไว้ในโฟลเดอร์ Google Drive เดียวกับไฟล์ 401/407 ระบบอ่านทุกวัน 07:00 น. หรือกด <b>ประมวลผลตอนนี้</b> / อัปโหลดที่หน้า <a href="#" onclick="go(\'upload\');return false">อัปโหลด</a></p></div>'}
+function noM(what){return '<div class="card"><h3>ยังไม่มีข้อมูล'+what+'</h3><p class="hint" style="line-height:1.8">วางไฟล์ “รายงานเงินคงเหลือ, รายงานรับ-จ่ายเงินบำรุง และหนี้สิน” ของการเงิน (ไฟล์เดิม ไม่ต้องปรับรูปแบบ) ไว้ในโฟลเดอร์ Google Drive เดียวกับไฟล์ 401/407 แล้วกด <b>ประมวลผลตอนนี้</b> หรืออัปโหลดที่หน้า <a href="#" onclick="go(\'upload\');return false">อัปโหลด</a></p></div>'}
 function snapAt(a){return M.snaps.find(s=>s.asof===a)||M.snaps[M.snaps.length-1]}
 
 /* ---------- หน้า: ฐานะเงินบำรุง–หนี้สิน ---------- */
