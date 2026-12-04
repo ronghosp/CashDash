@@ -576,7 +576,7 @@ function thMon(ym){ if(!ym) return '—'; return TH_MON[+ym.slice(5,7)-1]+' '+St
 </script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.3.1';
+const VERSION='v1.3.2';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycby1xw1Xm2yQ1vT2_xm-Jllnam9GHvszDeG3O6crK9l8kCmOo8sxxqSb_tbYLh44rASa8A/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',SELM='',UP=null,TXF={q:'',mon:'',type:'',cat:'',ops:'all',n:300},CH={};
@@ -905,7 +905,7 @@ function driveCard(){
   if(!v.ready)return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><div class="msg wn">ยังไม่ได้ตั้งค่าโฟลเดอร์ — ผู้ดูแลต้องเปิด Drive API ใน Apps Script แล้วรัน setup ใหม่ (ดู README)</div></div>';
   const L=v.last;
   return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><p class="sub">การเงินวางไฟล์ 401 และ 407 ของเดือนเดียวกันใน <a href="'+esc(v.url)+'" target="_blank" rel="noopener">โฟลเดอร์รับไฟล์</a> · กด <b>ประมวลผลตอนนี้</b> เมื่อต้องการอ่านไฟล์ ระบบบันทึกข้อมูล ย้ายไฟล์ไปโฟลเดอร์ “ประมวลผลแล้ว” และส่งอีเมลสรุปถึง ผอ. (ไม่มีการอ่านอัตโนมัติ)</p>'+
-    '<div class="row"><b>ไฟล์รอประมวลผล '+v.files.length+' ไฟล์</b><span style="flex:1"></span><button class="btn s" onclick="runDrive()"'+(v.files.length?'':' disabled')+'>▶ ประมวลผลตอนนี้</button></div>'+
+    '<div class="row"><b>ไฟล์รอประมวลผล '+v.files.length+' ไฟล์</b><span style="flex:1"></span><button class="btn s gh" onclick="loadData()" title="ดึงรายชื่อไฟล์ในโฟลเดอร์ใหม่">🔄 ตรวจโฟลเดอร์</button><button class="btn s" onclick="runDrive()">▶ ประมวลผลตอนนี้</button></div>'+
     (v.files.length?'<ul style="margin:6px 0 0;padding-left:1.2em">'+v.files.map(f=>'<li>'+esc(f.name)+' <span class="hint">· แก้ไขล่าสุด '+esc(f.updated)+'</span></li>').join('')+'</ul>':'')+
     (L?'<div class="hint" style="margin-top:8px">รอบล่าสุด '+esc(L.ts)+' · '+esc(L.by)+(L.processed&&L.processed.length?' · บันทึก '+L.processed.map(thMon).join(', '):'')+
       (L.waiting&&L.waiting.length?' · <span class="neg">ไฟล์ไม่ครบคู่: '+esc(L.waiting.join(', '))+'</span>':'')+(L.errors&&L.errors.length?' · <span class="neg">'+esc(L.errors.join(' | '))+'</span>':'')+(!L.processed.length&&!L.waiting.length&&!L.errors.length?' · ไม่มีไฟล์ใหม่':'')+'</div>':'')+
@@ -915,7 +915,9 @@ function runDrive(){
   api('processDriveNow',[TOKEN]).then(r=>{const R=r.report;SELM='';if(D.bal.length)X=compute(D,'',D.settings);render();
     const t=(R.processed.length?'บันทึก '+R.processed.map(x=>thMon(x.month)+' ('+x.ntx+' รายการ'+(x.issues.length?', ไม่ลงตัว '+x.issues.length+' จุด':', ลงตัว')+')').join(', '):'ไม่มีเดือนที่บันทึก')+
       (R.waiting.length?' · ไฟล์ไม่ครบคู่: '+R.waiting.map(w=>thMon(w.month)+' มีแค่ '+w.have).join(', '):'')+(R.errors.length?' · อ่านไม่ได้: '+R.errors.map(e=>e.file+' — '+e.msg).join(' | '):'');
-    msgEl('dm',t,R.processed.length&&!R.errors.length?'ok':'wn')}).catch(e=>msgEl('dm',e.message));
+    const mo=(R.monthly||[]),okm=mo.filter(x=>x.ok);
+    const t2=t+(mo.length?' · รายงานรายเดือน: '+mo.map(x=>x.ok?'บันทึก '+x.file+' ('+x.summary+')'+(x.issues.length?' ข้อสังเกต '+x.issues.length+' จุด':''):'อ่านไม่ได้ '+x.file+' — '+x.msg).join(' | '):'');
+    msgEl('dm',t2,(R.processed.length||okm.length)&&!R.errors.length&&okm.length===mo.length?'ok':'wn')}).catch(e=>msgEl('dm',e.message));
 }
 function pUpload(){
   let h=driveCard()+'<div class="card"><h3>อัปโหลดผ่านหน้าเว็บ</h3><p class="sub">เลือกไฟล์ Excel <b>401 สมุดเงินสด</b> และ <b>407 เงินคงเหลือประจำวัน</b> ของเดือนเดียวกัน (เลือกพร้อมกัน 2 ไฟล์ หรือทีละไฟล์ก็ได้) · ระบบอ่านไฟล์ในเครื่องนี้ ตรวจกระทบยอดให้ก่อน แล้วจึงบันทึก</p>'+
