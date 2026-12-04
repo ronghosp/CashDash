@@ -4,6 +4,7 @@
  * 1.1.0: รับไฟล์ผ่านโฟลเดอร์ Google Drive — ตรวจวันละครั้ง (07:00) + ปุ่มประมวลผลทันที + อีเมลสรุปถึง ผอ.
  *        ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * 1.2.0: แผน / สิ่งที่ต้องทำ (ชีต Plans — ผู้บริหารเท่านั้น) + แผนรับ-จ่ายเงินสำหรับคาดการณ์เงินคงเหลือ
+ * 1.3.1: เลิกตรวจโฟลเดอร์อัตโนมัติทุกวัน — ผอ. กด “ประมวลผลตอนนี้” เอง (ลบ trigger เดิมให้อัตโนมัติ)
  * 1.3.0: รายงานการเงินรายเดือน (เงินคงเหลือรายสัปดาห์ / รับ-จ่ายเงินบำรุงรายเดือน / หนี้ค้างชำระรายใบ) วางในโฟลเดอร์ Drive เดียวกัน
  *        ชีต MSnap, MTx, AP, MFiles — ผู้บริหารเท่านั้น (server ไม่ส่งข้อมูลนี้ให้บทบาทการเงิน)
  * การเงิน: อัปโหลดไฟล์ 401/407 (หน้าเว็บอ่านไฟล์ในเบราว์เซอร์ แล้วส่งข้อมูลที่จัดแล้วมาเก็บ)
@@ -11,7 +12,7 @@
  * Login: Gmail + OTP ทางอีเมล → จำเครื่อง 30 วัน → PIN 6 หลัก ทุก 8 ชั่วโมง
  * วิธีติดตั้ง: ดู README.md
  */
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const TZ = 'Asia/Bangkok';
 const APP = 'Dashboard เงินคงเหลือ รพ.ร้องกวาง';
 
@@ -59,7 +60,7 @@ function setup() {
   const f = setupDrive_();
   rows_('Users').filter(u=>u.role==='finance' && isTrue_(u.active)).forEach(u=>shareFolder_(u.email,true));
   audit_(owner,'setup','ติดตั้ง v'+VERSION);
-  return 'ติดตั้งเรียบร้อย — admin คนแรก: ' + owner + ' · โฟลเดอร์รับไฟล์: ' + f.getUrl() + ' · ตรวจโฟลเดอร์ทุกวัน 07:00 น.';
+  return 'ติดตั้งเรียบร้อย — admin คนแรก: ' + owner + ' · โฟลเดอร์รับไฟล์: ' + f.getUrl() + ' · กด “ประมวลผลตอนนี้” ที่หน้าเว็บเมื่อต้องการอ่านไฟล์';
 }
 
 function doGet() {
@@ -234,6 +235,7 @@ function boot_(u){
 }
 function loadAll(token, webUrl){
   const u = auth_(token,['admin','finance']);
+  stopDaily_();
   const p = PropertiesService.getScriptProperties();
   if (webUrl && /^https:\/\//.test(webUrl) && p.getProperty('WEB_URL') !== webUrl) p.setProperty('WEB_URL', String(webUrl).slice(0,300));
   return boot_(u);
@@ -386,10 +388,9 @@ function setupDrive_(){
   const p = PropertiesService.getScriptProperties();
   let inbox = folder_('FOLDER_ID'), done = folder_('DONE_ID');
   if (!inbox) { inbox = DriveApp.createFolder('CashDash รับไฟล์ 401-407 รพ.ร้องกวาง'); p.setProperty('FOLDER_ID', inbox.getId());
-    inbox.setDescription('การเงินวางไฟล์ Excel 401 (สมุดเงินสด) และ 407 (เงินคงเหลือประจำวัน) ของเดือนเดียวกันไว้ที่นี่ — ระบบอ่านทุกวัน 07:00 น. แล้วย้ายไปโฟลเดอร์ ประมวลผลแล้ว'); }
+    inbox.setDescription('การเงินวางไฟล์ Excel 401 (สมุดเงินสด) และ 407 (เงินคงเหลือประจำวัน) และรายงานการเงินรายเดือนไว้ที่นี่ — ผอ. กดประมวลผลที่หน้าเว็บ แล้วระบบย้ายไฟล์ไปโฟลเดอร์ ประมวลผลแล้ว'); }
   if (!done) { done = inbox.createFolder('ประมวลผลแล้ว'); p.setProperty('DONE_ID', done.getId()); }
-  ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='dailyDrive').forEach(t=>ScriptApp.deleteTrigger(t));
-  ScriptApp.newTrigger('dailyDrive').timeBased().everyDays(1).atHour(7).inTimezone(TZ).create();
+  stopDaily_(true);   // v1.3.1: ไม่ตั้งเวลาอ่านอัตโนมัติ
   return inbox;
 }
 function shareFolder_(email, on){
@@ -425,7 +426,13 @@ function kindOf_(wb){
 }
 function monthOf_(dates){ const ms = Array.from(new Set(dates.map(d=>String(d).slice(0,7)))); return ms.length===1 ? ms[0] : (ms.length ? 'หลายเดือน: '+ms.join(', ') : ''); }
 
-function dailyDrive(){ return processDrive_('Google Drive (อัตโนมัติ)'); }
+// v1.3.1: เลิกอ่านอัตโนมัติ — ถ้า trigger เดิมยังทำงาน จะลบตัวเองโดยไม่อ่านไฟล์
+function dailyDrive(){ stopDaily_(true); }
+function stopDaily_(force){
+  const p = PropertiesService.getScriptProperties();
+  if (!force && p.getProperty('NO_DAILY')) return;
+  try { ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='dailyDrive').forEach(t=>ScriptApp.deleteTrigger(t)); p.setProperty('NO_DAILY','1'); } catch(e){}
+}
 function processDriveNow(token){
   const u = auth_(token,['admin','finance']);
   const rep = processDrive_('Google Drive (กดโดย '+u.email+')');
