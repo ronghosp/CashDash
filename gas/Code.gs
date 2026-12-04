@@ -4,12 +4,14 @@
  * 1.1.0: รับไฟล์ผ่านโฟลเดอร์ Google Drive — ตรวจวันละครั้ง (07:00) + ปุ่มประมวลผลทันที + อีเมลสรุปถึง ผอ.
  *        ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * 1.2.0: แผน / สิ่งที่ต้องทำ (ชีต Plans — ผู้บริหารเท่านั้น) + แผนรับ-จ่ายเงินสำหรับคาดการณ์เงินคงเหลือ
+ * 1.3.0: รายงานการเงินรายเดือน (เงินคงเหลือรายสัปดาห์ / รับ-จ่ายเงินบำรุงรายเดือน / หนี้ค้างชำระรายใบ) วางในโฟลเดอร์ Drive เดียวกัน
+ *        ชีต MSnap, MTx, AP, MFiles — ผู้บริหารเท่านั้น (server ไม่ส่งข้อมูลนี้ให้บทบาทการเงิน)
  * การเงิน: อัปโหลดไฟล์ 401/407 (หน้าเว็บอ่านไฟล์ในเบราว์เซอร์ แล้วส่งข้อมูลที่จัดแล้วมาเก็บ)
  * ผอ. (admin): ดู dashboard ได้คนเดียว + จัดการผู้ใช้/ตั้งค่า
  * Login: Gmail + OTP ทางอีเมล → จำเครื่อง 30 วัน → PIN 6 หลัก ทุก 8 ชั่วโมง
  * วิธีติดตั้ง: ดู README.md
  */
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const TZ = 'Asia/Bangkok';
 const APP = 'Dashboard เงินคงเหลือ รพ.ร้องกวาง';
 
@@ -25,12 +27,17 @@ const S = {
   Overrides:{h:['id รายการ','หมวด','รายการ (อ้างอิง)','กำหนดโดย','เวลา'], k:['id','category','item','by','ts']},
   Plans:    {h:['id','ประเภท','เรื่อง','จำนวนเงิน','กำหนด','สถานะ','ผู้รับผิดชอบ','หมายเหตุ','บันทึกโดย','แก้ไขล่าสุด','เสร็จเมื่อ'],
              k:['id','kind','title','amount','due','status','owner','note','by','ts','doneAt']},
+  MSnap:    {h:['ณ วันที่','ชีต','ส่วน','รายการ','กลุ่ม','จำนวนเงิน','ลำดับ'], k:['asof','sheet','sec','item','group','amount','ord']},
+  MTx:      {h:['ปีงบ','เดือน','รับ/จ่าย','กลุ่มในไฟล์','รายการ','หมวด','จำนวนเงิน','เงินบัญชีอื่น'], k:['fy','month','type','group','item','cat','amount','other']},
+  AP:       {h:['ณ วันที่','ลำดับ','วันที่','เลขที่เอกสาร','เจ้าหนี้','หมวด','จำนวนเงิน'], k:['asof','no','date','doc','vendor','cat','amount']},
+  MFiles:   {h:['เวลา','ไฟล์','ผู้นำเข้า','ช่องทาง','สรุป','ข้อสังเกต (JSON)'], k:['ts','file','by','source','summary','issues']},
   Users:    {h:['อีเมล','ชื่อ','บทบาท','ใช้งาน','pinHash','pinSalt','pinFail','pinSetAt'], k:['email','name','role','active','pinHash','pinSalt','pinFail','pinSetAt']},
   Devices:  {h:['tokenHash','อีเมล','จำเครื่องถึง(ms)','PIN ถึง(ms)','OTP ยืนยันเมื่อ(ms)','สร้างเมื่อ','ใช้ล่าสุด'], k:['tokenHash','email','deviceUntil','sessionUntil','otpAt','created','lastUsed']},
   AuditLog: {h:['เวลา','ผู้ใช้','การกระทำ','รายละเอียด'], k:['ts','email','action','detail']}
 };
 const TEXT_COLS = {Tx:['id','date','type','doc','item','vendor','period','month'], Bal:['date','account','group','month'], Days:['date','month'],
-  Uploads:['month','first','last','file401','file407'], Rules:['id','pattern'], Overrides:['id'], Plans:['id','due','doneAt']};
+  Uploads:['month','first','last','file401','file407'], Rules:['id','pattern'], Overrides:['id'], Plans:['id','due','doneAt'],
+  MSnap:['asof','sheet','item'], MTx:['month','group','item'], AP:['asof','date','doc','vendor'], MFiles:['file']};
 const DT_KEYS = ['ts','created','lastUsed','pinSetAt','doneAt'];
 const ROLES = {admin:'ผู้บริหาร (ดู dashboard)', finance:'การเงิน (อัปโหลด)'};
 
@@ -62,7 +69,7 @@ function doGet() {
 /* ---------- JSON API ---------- */
 function doPost(e) {
   const API = {requestOtp, verifyOtp, setPin, unlock, whoami, logout, forgetDevice, loadAll, getAudit,
-    saveMonth, deleteMonth, processDriveNow, savePlanItem, deletePlanItem, setOverride, clearOverride, addRule, updateRule, deleteRule,
+    saveMonth, deleteMonth, processDriveNow, saveMonthly, deleteMonthlyFile, savePlanItem, deletePlanItem, setOverride, clearOverride, addRule, updateRule, deleteRule,
     addUser, updateUser, deleteUser, resetPin, saveSettings, forceLogoutAll};
   let out;
   try {
@@ -220,6 +227,7 @@ function boot_(u){
     out.bal = rows_('Bal').map(r=>({date:str_(r.date),account:r.account,group:r.group,balance:num_(r.balance)}));
     out.plans = rows_('Plans').map(r=>({id:str_(r.id),kind:str_(r.kind),title:str_(r.title),amount:r.amount===''?null:num_(r.amount),due:str_(r.due),
       status:str_(r.status)||'รอดำเนินการ',owner:str_(r.owner),note:str_(r.note),by:str_(r.by),ts:str_(r.ts),doneAt:str_(r.doneAt)}));
+    Object.assign(out, monthlyOut_());
     out.users = rows_('Users').map(r=>({email:r.email,name:r.name,role:r.role,active:isTrue_(r.active),hasPin:!!r.pinHash}));
   }
   return out;
@@ -405,7 +413,7 @@ function readXlsx_(file){
   const meta = {name:'_tmp_'+file.getName(), mimeType:MimeType.GOOGLE_SHEETS}; if (done) meta.parents = [done.getId()];
   const tmp = Drive.Files.copy(meta, file.getId());
   try {
-    const ss = SpreadsheetApp.openById(tmp.id), wb = {SheetNames:[], Sheets:{}};
+    const ss = SpreadsheetApp.openById(tmp.id), wb = {SheetNames:[], Sheets:{}, __tz: ss.getSpreadsheetTimeZone()};
     ss.getSheets().forEach(sh => { const n = sh.getName(), r = sh.getLastRow(), c = sh.getLastColumn();
       wb.SheetNames.push(n); wb.Sheets[n] = {__rows: r && c ? sh.getRange(1,1,r,c).getValues() : []}; });
     return wb;
@@ -424,12 +432,14 @@ function processDriveNow(token){
   return {ok:true, report:rep, data:boot_(u)};
 }
 function processDrive_(by){
-  const files = inboxFiles_(), rep = {ts:nowTxt_(), by:by, processed:[], waiting:[], errors:[]};
+  const files = inboxFiles_(), rep = {ts:nowTxt_(), by:by, processed:[], waiting:[], errors:[], monthly:[]};
   if (!files.length) { saveLast_(rep); return rep; }
   const groups = {};   // month → {401:{file,p}, 407:{file,p}}
   files.sort((a,b)=>a.getLastUpdated()-b.getLastUpdated()).forEach(f => {
     try {
-      const wb = readXlsx_(f), k = kindOf_(wb);
+      const wb = readXlsx_(f);
+      if (CD.kindMonthly_(wb)) { rep.monthly.push(importMonthlyFile_(f, wb, by)); return; }
+      const k = kindOf_(wb);
       if (!k) { rep.errors.push({file:f.getName(), msg:'ไม่ใช่รายงาน 401 หรือ 407'}); return; }
       const p = k==='401' ? CD.parse401(wb) : CD.parse407(wb);
       const m = monthOf_(k==='401' ? p.tx.map(t=>t.date).concat(Object.keys(p.days)) : p.bal.map(b=>b.date));
@@ -462,11 +472,11 @@ function processDrive_(by){
     } catch(e) { rep.errors.push({file:m, msg:String(e.message||e)}); }
   });
   saveLast_(rep);
-  if (rep.processed.length || rep.errors.length || (rep.waiting.length && by.indexOf('อัตโนมัติ')>=0)) mailReport_(rep);
+  if (rep.processed.length || rep.monthly.length || rep.errors.length || (rep.waiting.length && by.indexOf('อัตโนมัติ')>=0)) mailReport_(rep);
   return rep;
 }
 function saveLast_(rep){
-  const s = {ts:rep.ts, by:rep.by, processed:rep.processed.map(x=>x.month), waiting:rep.waiting.map(x=>thMon_(x.month)+' (มีแค่ '+x.have+')'), errors:rep.errors.map(x=>x.file+': '+x.msg)};
+  const s = {ts:rep.ts, by:rep.by, processed:rep.processed.map(x=>x.month).concat((rep.monthly||[]).filter(x=>x.ok).map(x=>'รายงานรายเดือน '+x.file)), waiting:rep.waiting.map(x=>thMon_(x.month)+' (มีแค่ '+x.have+')'), errors:rep.errors.map(x=>x.file+': '+x.msg).concat((rep.monthly||[]).filter(x=>!x.ok).map(x=>x.file+': '+x.msg))};
   PropertiesService.getScriptProperties().setProperty('DRIVE_LAST', JSON.stringify(s).slice(0,8000));
 }
 const TH_M_ = ['ม.ค.','ก.พ.','มี.ค.','เม.ย.','พ.ค.','มิ.ย.','ก.ค.','ส.ค.','ก.ย.','ต.ค.','พ.ย.','ธ.ค.'];
@@ -489,12 +499,20 @@ function mailReport_(rep){
         : '<span style="color:#15803d">✔ 401 กับ 407 ลงตัวทุกวัน</span><br>')+
       (x.pending.length ? 'รอจัดหมวด '+x.pending.length+' รายการ: '+esc(x.pending.slice(0,5).join(' · '))+(x.pending.length>5?' …':'')+'<br>' : '');
   });
+  (rep.monthly||[]).forEach(x => {
+    h += '<h3 style="margin:14px 0 4px;color:#1e40af">รายงานการเงินรายเดือน: '+esc(x.file)+'</h3>';
+    if (!x.ok) { h += '<span style="color:#c0262d">นำเข้าไม่สำเร็จ: '+esc(x.msg)+'</span><br>'; return; }
+    h += esc(x.summary)+'<br>'+(x.kpi ? 'ณ '+thDate_(x.kpi.asof)+' เงินบำรุงใช้ได้ <b>'+mil(x.kpi.usable)+'</b> ล้าน · หนี้ทั้งหมด <b>'+mil(x.kpi.debt)+'</b> ล้าน · ส่วนต่าง <b>'+(x.kpi.usable-x.kpi.debt>=0?'+':'−')+mil(Math.abs(x.kpi.usable-x.kpi.debt))+'</b> ล้าน<br>' : '')+
+      (x.ap ? 'หนี้รายใบ ณ '+thDate_(x.ap.asof)+' '+x.ap.n+' ใบ '+mil(x.ap.total)+' ล้าน · ค้างเกิน 90 วัน '+mil(x.ap.over90)+' ล้าน · เกิน 1 ปี '+mil(x.ap.over365)+' ล้าน<br>' : '')+
+      (x.issues.length ? '<span style="color:#b45309">ข้อสังเกต '+x.issues.length+' จุด</span><ul style="margin:4px 0">'+x.issues.slice(0,10).map(i=>'<li>'+esc(i)+'</li>').join('')+'</ul>' : '');
+  });
   if (rep.waiting.length) h += '<h3 style="margin:14px 0 4px;color:#b45309">ไฟล์ยังไม่ครบคู่</h3><ul style="margin:4px 0">'+rep.waiting.map(w=>'<li>'+thMon_(w.month)+' มีแค่ '+w.have+' ('+esc(w.file)+')</li>').join('')+'</ul>';
   if (rep.errors.length) h += '<h3 style="margin:14px 0 4px;color:#c0262d">อ่านไฟล์ไม่ได้</h3><ul style="margin:4px 0">'+rep.errors.map(e=>'<li>'+esc(e.file)+': '+esc(e.msg)+'</li>').join('')+'</ul>';
   if (web) h += '<p><a href="'+esc(web)+'" style="background:#2563eb;color:#fff;padding:8px 16px;border-radius:8px;text-decoration:none">เปิด Dashboard</a></p>';
   h += '<p style="color:#5b6476;font-size:13px">'+esc(rep.by)+' · '+rep.ts+'</p></div>';
-  const subj = rep.processed.length ? 'อัปเดตเงินคงเหลือ '+rep.processed.map(x=>thMon_(x.month)).join(', ')+(rep.processed.some(x=>x.issues.length)?' — มีจุดไม่ลงตัว':' — ลงตัว')
-    : 'CashDash: ไฟล์ในโฟลเดอร์ Drive ยังประมวลผลไม่ได้';
+  const okM = (rep.monthly||[]).filter(x=>x.ok);
+  const subj = rep.processed.length ? 'อัปเดตเงินคงเหลือ '+rep.processed.map(x=>thMon_(x.month)).join(', ')+(rep.processed.some(x=>x.issues.length)?' — มีจุดไม่ลงตัว':' — ลงตัว')+(okM.length?' + รายงานรายเดือน':'')
+    : okM.length ? 'CashDash: อัปเดตรายงานการเงินรายเดือนแล้ว' : 'CashDash: ไฟล์ในโฟลเดอร์ Drive ยังประมวลผลไม่ได้';
   MailApp.sendEmail({to:to, subject:subj, htmlBody:h});
 }
 
@@ -532,4 +550,90 @@ function savePlanItem(token, p){
 function deletePlanItem(token, id){
   const u = auth_(token,['admin']);
   return lock_(() => { const x = find_('Plans','id',str_(id)); if (!x) err_('ไม่พบรายการ'); delRow_('Plans', x._r); audit_(u.email,'ลบแผน',x.title); return {ok:true, data:boot_(u)}; });
+}
+
+/* ======================= รายงานการเงินรายเดือน (v1.3.0 — ผู้บริหารเท่านั้น) ======================= */
+// ไฟล์ “รายงานเงินคงเหลือ, รายงานรับ-จ่ายเงินบำรุง และหนี้สิน” ของงานการเงิน — ใช้รูปแบบเดิมของการเงิน ไม่ต้องปรับไฟล์
+// · ชีตสรุป (เช่น “พ.ย 69”) มีหลายชุดรายสัปดาห์ → MSnap แทนที่ตาม “ณ วันที่”
+// · ชีต รายรับ / รายจ่าย (ทั้งปีงบ) → MTx แทนที่ตามเดือนที่มีตัวเลข
+// · ชีต หนี้ค้างชำระ (รายใบ) → AP แทนที่ตาม “ณ วันที่”
+const AP_KEEP = 8;   // ส่งหนี้รายใบให้หน้าเว็บเฉพาะ 8 รอบล่าสุด (ยอดรวมรอบเก่าดูจาก MSnap)
+function monthlyOut_(){
+  const apAll = rows_('AP'), asofs = Array.from(new Set(apAll.map(r=>str_(r.asof)))).sort().slice(-AP_KEEP);
+  return {
+    msnap: rows_('MSnap').map(r=>({asof:str_(r.asof),sheet:str_(r.sheet),sec:str_(r.sec),item:str_(r.item),group:str_(r.group),amount:num_(r.amount),ord:num_(r.ord)})),
+    mtx: rows_('MTx').map(r=>({fy:num_(r.fy),month:str_(r.month),type:str_(r.type),group:str_(r.group),item:str_(r.item),cat:str_(r.cat),amount:num_(r.amount),other:isTrue_(r.other)})),
+    ap: apAll.filter(r=>asofs.indexOf(str_(r.asof))>=0).map(r=>({asof:str_(r.asof),no:num_(r.no),date:str_(r.date),doc:str_(r.doc),vendor:str_(r.vendor),cat:str_(r.cat),amount:num_(r.amount)})),
+    mfiles: rows_('MFiles').map(r=>{ const x=strip_(r); x.ts=str_(r.ts); try{ x.issues=JSON.parse(r.issues||'[]'); }catch(e){ x.issues=[]; } return x; }).reverse().slice(0,30)
+  };
+}
+function fixDates_(wb){   // วันที่จาก Google Sheet → 'yyyy-MM-dd' ตามเขตเวลาของไฟล์ (กันวันที่เลื่อน)
+  const tz = wb.__tz || TZ;
+  wb.SheetNames.forEach(n => { wb.Sheets[n].__rows = wb.Sheets[n].__rows.map(r => r.map(v => v instanceof Date ? Utilities.formatDate(v, tz, 'yyyy-MM-dd') : v)); });
+  return wb;
+}
+function cleanMonthly_(p){
+  const snaps = (p.snaps||[]).filter(x=>/^\d{4}-\d{2}-\d{2}$/.test(str_(x.asof)));
+  const mtx = (p.mtx||[]).filter(x=>/^\d{4}-\d{2}$/.test(str_(x.month)) && (x.type==='รับ'||x.type==='จ่าย'));
+  const ap = (p.ap||[]).filter(x=>/^\d{4}-\d{2}-\d{2}$/.test(str_(x.asof)) && /^\d{4}-\d{2}-\d{2}$/.test(str_(x.date)));
+  if (!snaps.length && !mtx.length && !ap.length) err_('ไม่พบข้อมูลในไฟล์ — ต้องเป็นไฟล์รายงานเงินคงเหลือ / รับ-จ่าย / หนี้ค้างชำระของการเงิน');
+  return {snaps, mtx, ap};
+}
+function saveMonthlyCore_(by, p, source){
+  const c = cleanMonthly_(p), file = str_(p.file).slice(0,200);
+  return lock_(() => {
+    ['MSnap','MTx','AP','MFiles'].forEach(ensure_);
+    const sa = c.snaps.map(x=>x.asof);
+    if (sa.length) rewrite_('MSnap', rows_('MSnap').filter(r=>sa.indexOf(str_(r.asof))<0).map(strip_)
+      .concat([].concat.apply([], c.snaps.map(x=>(x.items||[]).map(i=>({asof:x.asof,sheet:str_(x.sheet),sec:str_(i.sec),item:str_(i.item),group:str_(i.group),amount:num_(i.amount),ord:num_(i.ord)})))))
+      .sort((a,b)=>a.asof<b.asof?-1:a.asof>b.asof?1:a.ord-b.ord));
+    const mk = {}; c.mtx.forEach(x=>mk[x.type+'|'+x.month]=1);
+    if (c.mtx.length) rewrite_('MTx', rows_('MTx').filter(r=>!mk[str_(r.type)+'|'+str_(r.month)]).map(strip_)
+      .concat(c.mtx.map(x=>({fy:num_(x.fy),month:x.month,type:x.type,group:str_(x.group),item:str_(x.item),cat:str_(x.cat),amount:num_(x.amount),other:!!x.other})))
+      .sort((a,b)=>a.month<b.month?-1:a.month>b.month?1:0));
+    const aa = Array.from(new Set(c.ap.map(x=>x.asof)));
+    if (c.ap.length) rewrite_('AP', rows_('AP').filter(r=>aa.indexOf(str_(r.asof))<0).map(strip_)
+      .concat(c.ap.map(x=>({asof:x.asof,no:num_(x.no),date:x.date,doc:str_(x.doc),vendor:str_(x.vendor),cat:str_(x.cat),amount:num_(x.amount)})))
+      .sort((a,b)=>a.asof<b.asof?-1:a.asof>b.asof?1:a.no-b.no));
+    const ms = Object.keys(mk).map(k=>k.split('|')[1]).filter((v,i,a)=>a.indexOf(v)===i).sort();
+    const summary = [sa.length ? 'เงินคงเหลือ '+sa.length+' ชุด ('+thDate_(sa.slice().sort()[0])+' – '+thDate_(sa.slice().sort().pop())+')' : '',
+      ms.length ? 'รับ-จ่ายรายเดือน '+thMon_(ms[0])+(ms.length>1?' – '+thMon_(ms[ms.length-1]):'') : '',
+      aa.length ? 'หนี้รายใบ '+c.ap.length+' ใบ ('+aa.length+' รอบ)' : ''].filter(Boolean).join(' · ');
+    append_('MFiles',[{ts:nowTxt_(),file:file,by:by,source:source,summary:summary,issues:JSON.stringify(p.warnings||[]).slice(0,45000)}]);
+    audit_(by,'นำเข้ารายงานรายเดือน ('+source+')', file+' · '+summary);
+    return {summary:summary, kpi:snapKpi_(c.snaps), ap:apKpi_(c.ap)};
+  });
+}
+function snapKpi_(snaps){
+  if (!snaps.length) return null;
+  const L = snaps.slice().sort((a,b)=>a.asof<b.asof?-1:1).pop(), it = L.items||[];
+  const dt = it.find(i=>i.sec==='debt_total');
+  return {asof:L.asof, usable: it.filter(i=>i.sec==='fund' && /ใช้ได้/.test(i.group)).reduce((s,i)=>s+num_(i.amount),0), debt: dt ? num_(dt.amount) : 0};
+}
+function apKpi_(ap){
+  if (!ap.length) return null;
+  const asof = ap.map(x=>x.asof).sort().pop(), L = ap.filter(x=>x.asof===asof), t0 = new Date(asof+'T00:00:00Z');
+  const age = x => (t0 - new Date(x.date+'T00:00:00Z'))/864e5, sum = a => a.reduce((s,x)=>s+num_(x.amount),0);
+  return {asof:asof, n:L.length, total:sum(L), over90:sum(L.filter(x=>age(x)>90)), over365:sum(L.filter(x=>age(x)>365))};
+}
+function importMonthlyFile_(f, wb, by){
+  try {
+    const p = CD.parseMonthly(fixDates_(wb)); p.file = f.getName();
+    const r = saveMonthlyCore_(by, p, 'Google Drive');
+    const done = folder_('DONE_ID'), stamp = Utilities.formatDate(new Date(), TZ, 'yyyyMMdd-HHmm');
+    try { f.setName(stamp+' '+f.getName()); if (done) f.moveTo(done); } catch(e){}
+    return {ok:true, file:p.file, summary:r.summary, kpi:r.kpi, ap:r.ap, issues:p.warnings||[]};
+  } catch(e) { return {ok:false, file:f.getName(), msg:String(e.message||e)}; }
+}
+function saveMonthly(token, p){
+  const u = auth_(token,['admin']);
+  const r = saveMonthlyCore_(u.email, p||{}, 'หน้าเว็บ');
+  return {ok:true, summary:r.summary, data:boot_(u)};
+}
+function deleteMonthlyFile(token, kind, key){   // ลบข้อมูลรายงานรายเดือนบางรอบ: kind = snap (asof) | ap (asof) | mtx (yyyy-MM)
+  const u = auth_(token,['admin']); key = str_(key);
+  const map = {snap:['MSnap','asof'], ap:['AP','asof'], mtx:['MTx','month']};
+  if (!map[kind]) err_('ประเภทไม่ถูกต้อง');
+  return lock_(() => { const [n,k] = map[kind]; ensure_(n); const all = rows_(n), keep = all.filter(r=>str_(r[k])!==key).map(strip_);
+    if (keep.length === all.length) err_('ไม่พบข้อมูล'); rewrite_(n, keep); audit_(u.email,'ลบข้อมูลรายงานรายเดือน',n+' '+key); return {ok:true, data:boot_(u)}; });
 }

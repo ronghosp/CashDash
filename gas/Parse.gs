@@ -296,8 +296,166 @@ function compute(D, curSel, S){
     periods:Object.values(periods).sort((a,b)=>a.period<b.period?-1:1), vendors:Object.values(vend).sort((a,b)=>b.amount-a.amount).slice(0,10),
     fixed, fixedSum, accounts, top, months};
 }
+/* ---------- รายงานรายเดือนของการเงิน: เงินคงเหลือ / รับ-จ่ายเงินบำรุง / หนี้ค้างชำระ (v1.3.0) ---------- */
+// แปลงค่าวันที่ทุกแบบเป็น 'YYYY-MM-DD' (ค.ศ.) — Date (GAS), serial (SheetJS), ข้อความ 'YYYY-MM-DD'
+// ปี ค.ศ. < 2000 = พิมพ์ พ.ศ. 2 หลักแล้ว Excel ตีความเป็น 19xx (เช่น ต.ค.69 → 1969) · ปี > 2400 = พ.ศ.
+function ymdOf_(v){
+  let y, m, d;
+  if (v instanceof Date) { if (isNaN(v)) return null; y = v.getFullYear(); m = v.getMonth()+1; d = v.getDate(); }
+  else if (typeof v === 'number') { if (v < 1000 || v > 80000) return null; const t = new Date(Math.round((v-25569)*864e5)); y = t.getUTCFullYear(); m = t.getUTCMonth()+1; d = t.getUTCDate(); }
+  else { const s = txt_(v), k = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (!k) return null; y = +k[1]; m = +k[2]; d = +k[3]; }
+  if (y < 2000) y = 2500 + (y % 100) - 543; else if (y > 2400) y -= 543;
+  return y+'-'+pad2(m)+'-'+pad2(d);
+}
+// 'ณ วันที่ 6 พฤศจิกายน 2569' / 'เรียงวันที่ 30/11/69'
+function thaiDateIn_(s){
+  s = txt_(s);
+  let k = s.match(/(\d{1,2})\s*([ก-๙.]+)\s*(25\d\d)/);
+  if (k && MON_IDX[monKey_(k[2])] ) return (+k[3]-543)+'-'+pad2(MON_IDX[monKey_(k[2])])+'-'+pad2(+k[1]);
+  k = s.match(/(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (k) { let y = +k[3]; if (y < 100) y += 2500; if (y > 2400) y -= 543; return y+'-'+pad2(+k[2])+'-'+pad2(+k[1]); }
+  return null;
+}
+const OTHER_ACCT_RE = /ปกส\.?\s*รพ\.?\s*แพร่|\(กรุงไทย\)|งบลงทุน|เงินฝากคลัง|รับฝากในเงินบำรุง/;
+const REV_MAP = [
+  [/รับจากบัญชีอื่น/, 'โอนจากบัญชีอื่น'],
+  [/ไต UC|สปสช|PP Fee|UC นอกเครือข่าย|ชั่วคราว UC|OP Refer|EMS|ค่าบริการทางการแพทย์$/i, 'สปสช. (UC)'],
+  [/กรมบัญชีกลาง|เบิกต้นสังกัด/, 'ข้าราชการ (กรมบัญชีกลาง/ต้นสังกัด)'],
+  [/อปท/, 'อปท.'],
+  [/ปกส|ประกันสังคม/, 'ประกันสังคม'],
+  [/พรบ|พ\.ร\.บ/, 'พ.ร.บ.'],
+  [/ชำระเงินเอง|ใบรับรอง|30 บาท|ตรวจสุขภาพ|ประวัติการรักษา|สมุนไพร|มัดจำ/, 'ผู้ป่วยชำระเอง/บริการอื่น'],
+  [/กทม|ขสมก|ต่างด้าว|สถานะ/, 'สิทธิอื่น (กทม./ต่างด้าว/สถานะฯ)'],
+  [/เครือข่าย|สสจ|เด่นชัย/, 'เครือข่าย/หน่วยงานอื่น'],
+  [/รายได้อื่น|ดอกเบี้ย|บริจาค|ช่วยเหลือ/, 'รายได้อื่น'],
+  [/เงินฝากคลัง|รับฝาก|งบลงทุน/, 'เงินบัญชีอื่น/รับฝาก']];
+const EXP_MAP = [
+  [/โอนเงินบำรุงเข้าบัญชี/, 'โอนเข้าบัญชีอื่น'],
+  [/ฟอกเลือด|ไตเทียม/, 'จ้างฟอกไต'],
+  [/ค่าจ้าง(ชั่วคราว|พนักงาน|ลูกจ้าง)|ค่าจ้างลูกจ้าง|พตส|เบี้ยเลี้ยง|ไม่ปฏิบัติเวช|เวชศาสตร์|\bOT\b|ค่าเวร|พลิกศพ|ค่าตอบแทน|สำรองเลี้ยงชีพ/, 'บุคลากร (ค่าจ้าง/ค่าตอบแทน)'],
+  [/เวชภัณฑ์|มิใช่ยา/, 'ยาและเวชภัณฑ์'],
+  [/วัสดุการแพทย์|วัสดุทันตกรรม|วัสดุชันสูตร|ฟันปลอม/, 'วัสดุการแพทย์/ทันตกรรม/ชันสูตร'],
+  [/ค่าเช่าเครื่อง|ห้องปฏิบัติการ/, 'Lab และเช่าเครื่องมือ'],
+  [/จ้างเหมาบริการ/, 'จ้างเหมาบริการ'],
+  [/ไฟฟ้า|ไปรษณีย์|โทรศัพท์|อินเตอร์เน็ต|ประปา/, 'สาธารณูปโภค'],
+  [/ครุภัณฑ์|ซ่อมแซม/, 'ครุภัณฑ์และซ่อมบำรุง'],
+  [/อุดหนุนเครือข่าย|ทางการแพทย์ในจังหวัด|จ่ายคืน|รพ\.?แพร่/, 'เครือข่าย/ตามจ่าย'],
+  [/เงินฝากคลัง|รับฝาก|งบลงทุน|กรุงไทย/, 'เงินบัญชีอื่น/รับฝาก']];
+function mapCat_(map, label, dflt){ for (const [re, c] of map) if (re.test(label)) return c; return dflt; }
+const FUND_GROUP = name => /เงินบำรุงโรงพยาบาล|กรุงไทย-เงินบำรุง/.test(name) ? 'เงินบำรุง (ใช้ได้)' : /รอจัดสรร/.test(name) ? 'เงินรอจัดสรร (UC)'
+  : /รับฝาก|มัดจำ|ค้ำประกัน/.test(name) ? 'เงินรับฝาก (ของผู้อื่น)' : 'เงินวัตถุประสงค์เฉพาะ';
+const AP_CAT = v => /องค์การเภสัชกรรม|ฟาร์ม|เภสัช|pharma/i.test(v) ? 'ยาและเวชภัณฑ์'
+  : /^โรงพยาบาล|^รพ\./.test(v) ? 'โรงพยาบาลเครือข่าย'
+  : /^ค่าจ้าง|^นาง|^นาย|^น\.ส\./.test(v) ? 'ค่าจ้าง/ค่าตอบแทน'
+  : /การไฟฟ้า|การประปา|โทรคมนาคม|ทีโอที|ไปรษณีย์/.test(v) ? 'สาธารณูปโภค'
+  : /เมดิค|เมดแคร์|medical|แล็บ|แลบ|ไบโอ|ไซแอน|ซายน์|ทันต|เทคโน.*การแพทย์|เวชภัณฑ์|ศัลย/i.test(v) ? 'วัสดุการแพทย์/Lab'
+  : 'วัสดุ/บริการอื่น';
+
+function kindMonthly_(wb){
+  return wb.SheetNames.some(n => /^รายรับ$|^รายจ่าย$|หนี้ค้างชำระ/.test(txt_(n))) ||
+    wb.SheetNames.slice(0,4).some(n => { const t = sheetRows_(wb.Sheets[n]).slice(0,4).map(r => r.map(txt_).join(' ')).join(' '); return /หนี้ค้างชำระ|รายรับ - จ่ายเงินบำรุง|รายรับ\s*-\s*เงินบำรุง/.test(t); });
+}
+
+function parseMonthly(wb){
+  const out = {snaps:[], mtx:[], ap:[], apAsof:[], fy:null, warnings:[], sheets:[]};
+  wb.SheetNames.forEach(sn => {
+    const rows = sheetRows_(wb.Sheets[sn]);
+    const head = rows.slice(0,3).map(r => (r||[]).map(txt_).join(' ')).join(' ');
+    try {
+      if (/รายละเอียดหนี้ค้างชำระ/.test(head)) { parseAP_(sn, rows, head, out); out.sheets.push(sn+' (หนี้ค้างชำระ)'); }
+      else if (/^\s*รายรับ\s*-\s*เงินบำรุง|^\s*รายจ่าย\s*-\s*เงินบำรุง/.test(rows.slice(0,2).map(r=>(r||[]).map(txt_).filter(Boolean).join(' ')).join(' '))) { parseMTx_(sn, rows, out); out.sheets.push(sn+' (รับ-จ่ายรายเดือน)'); }
+      else if (/รายงานเงินคงเหลือ/.test(head) && rows.some(r => txt_(r&&r[0]) === 'รายการเงินคงเหลือ')) { const n0 = out.snaps.length; parseSnap_(sn, rows, head, out); out.sheets.push(sn+' (เงินคงเหลือและหนี้สิน '+(out.snaps.length-n0)+' ชุด)'); }
+    } catch(e) { out.warnings.push('ชีต '+sn+': '+(e.message||e)); }
+  });
+  return out;
+}
+// ชีตสรุป 1 ชีตมีหลายชุด (รายสัปดาห์) — แต่ละชุดขึ้นต้นด้วย “ณ วันที่ …”
+function parseSnap_(sn, rows, head, out){
+  let blk = null, sec = '', ord = 0;
+  const close = () => {
+    if (!blk || !blk.items.length) return;
+    const it = blk.items, sum = s => it.filter(i=>i.sec===s).reduce((t,i)=>t+i.amount,0);
+    const ft = it.find(i=>i.sec==='fund_total'), dt = it.find(i=>i.sec==='debt_total');
+    if (ft && Math.abs(ft.amount-sum('fund')) > 1) out.warnings.push('ชีต '+sn+' ณ '+blk.asof+': ผลรวมรายการเงินคงเหลือไม่เท่ากับ “รวมทั้งหมด” (ต่าง '+r2(ft.amount-sum('fund'))+')');
+    if (dt && Math.abs(dt.amount-sum('debt')) > 1) out.warnings.push('ชีต '+sn+' ณ '+blk.asof+': ผลรวมรายการหนี้ไม่เท่ากับ “รวมหนี้ทั้งหมด” (ต่าง '+r2(dt.amount-sum('debt'))+')');
+    const dup = out.snaps.findIndex(x => x.asof === blk.asof); if (dup >= 0) out.snaps.splice(dup,1);
+    out.snaps.push(blk);
+  };
+  rows.forEach(r => {
+    const a = txt_(r && r[0]), v = num_(r && r[1]);
+    if (!a) return;
+    if (/ณ\s*วันที่/.test(a)) { close(); const d = thaiDateIn_(a); blk = d ? {asof:d, sheet:sn, items:[]} : null; sec = ''; ord = 0;
+      if (!d) out.warnings.push('ชีต '+sn+': อ่านวันที่ “'+a.slice(0,60)+'” ไม่ได้'); return; }
+    if (!blk) return;
+    if (a === 'รายการเงินคงเหลือ') { sec = 'fund'; return; }
+    if (a === 'รายการ') { sec = 'flow'; return; }
+    if (a === 'หนี้สิน') { sec = 'debt'; return; }
+    if (!sec || v == null) return;
+    let s = sec;
+    if (/^รวมทั้งหมด/.test(a)) s = 'fund_total'; else if (/^รวมหนี้ทั้งหมด/.test(a)) s = 'debt_total'; else if (/^รวม/.test(a)) s = sec+'_sub';
+    blk.items.push({sec:s, item:a, group: s==='fund' ? FUND_GROUP(a) : '', amount:r2(v), ord:ord++});
+    if (s === 'debt_total') sec = '';
+  });
+  close();
+}
+function parseMTx_(sn, rows, out){
+  const type = /รายจ่าย/.test(rows.slice(0,2).map(r=>(r||[]).map(txt_).join(' ')).join(' ')) ? 'จ่าย' : 'รับ';
+  const hi = rows.findIndex(r => txt_(r && r[0]) === 'รายการ');
+  if (hi < 0) { out.warnings.push('ชีต '+sn+': ไม่พบแถวหัวตาราง “รายการ”'); return; }
+  const cols = [];
+  (rows[hi]||[]).forEach((v,i) => { if (i === 0) return; const d = ymdOf_(v); if (d) cols.push({i, month:d.slice(0,7)}); });
+  if (!cols.length) { out.warnings.push('ชีต '+sn+': ไม่พบหัวคอลัมน์เดือน'); return; }
+  const ym0 = cols[0].month, fy = +ym0.slice(0,4) + (+ym0.slice(5,7) >= 10 ? 1 : 0) + 543;
+  out.fy = out.fy || fy;
+  const lab = r => (r && r[0] != null) ? String(r[0]) : '';
+  const vals = r => cols.map(c => num_(r[c.i]));
+  let group = '', groupIndented = false, fileTotals = null, fileOps = null;
+  const recs = [];
+  for (let ri = hi+1; ri < rows.length; ri++) {
+    const r = rows[ri] || [], raw = lab(r), a = txt_(raw);
+    if (!a) continue;
+    const vs = vals(r), has = vs.some(v => v != null);
+    if (/^รวม$/.test(a)) { fileTotals = vs; continue; }
+    if (/ไม่รวม(เงิน)?บัญชีอื่น/.test(a)) { fileOps = vs; continue; }
+    const indented = /^\s{2,}/.test(raw);
+    const nextIndented = /^\s{2,}/.test(lab(rows[ri+1]||[])) && txt_(lab(rows[ri+1]||[]));
+    if (!indented && (!has || /^สิทธิ/.test(a) || (nextIndented && vs.every(v => !v)))) { group = a; groupIndented = !!nextIndented; continue; }
+    if (!indented && groupIndented) { group = ''; groupIndented = false; }
+    const item = indented && group ? group+' · '+a : a;
+    const other = OTHER_ACCT_RE.test(a);
+    let cat = type === 'รับ' ? mapCat_(REV_MAP, item, '') : mapCat_(EXP_MAP, item, '');
+    if (type === 'รับ' && /อปท/.test(group) && !other) cat = 'อปท.';
+    if (!cat) cat = type === 'รับ' ? (/กรมบัญชีกลาง/.test(group) ? 'ข้าราชการ (กรมบัญชีกลาง/ต้นสังกัด)' : /สปสช/.test(group) ? 'สปสช. (UC)' : 'อื่น ๆ')
+      : (/ค่าจ้าง|ค่าตอบแทน/.test(group) ? 'บุคลากร (ค่าจ้าง/ค่าตอบแทน)' : 'วัสดุและใช้สอยอื่น');
+    cols.forEach((c,k) => { const v = vs[k]; if (v) recs.push({fy, month:c.month, type, group, item, cat, amount:r2(v), other}); });
+  }
+  // ตรวจกับยอดรวมในไฟล์
+  cols.forEach((c,k) => {
+    const all = recs.filter(x => x.month === c.month).reduce((s,x)=>s+x.amount,0), ops = recs.filter(x => x.month === c.month && !x.other).reduce((s,x)=>s+x.amount,0);
+    if (fileTotals && fileTotals[k] != null && Math.abs(fileTotals[k]-all) > 1) out.warnings.push(sn+' '+c.month+': ผลรวมรายการ '+r2(all)+' ไม่เท่ากับแถว “รวม” '+r2(fileTotals[k]));
+    if (fileOps && fileOps[k] != null && Math.abs(fileOps[k]-ops) > 1) out.warnings.push(sn+' '+c.month+': ยอดไม่รวมเงินบัญชีอื่นที่คำนวณ '+r2(ops)+' ไม่เท่ากับในไฟล์ '+r2(fileOps[k]));
+  });
+  out.mtx = out.mtx.concat(recs);
+}
+function parseAP_(sn, rows, head, out){
+  const asof = thaiDateIn_(head);
+  if (!asof) { out.warnings.push('ชีต '+sn+': ไม่พบวันที่ของรายงานหนี้'); return; }
+  let tot = null, n = 0;
+  rows.forEach(r => {
+    r = r || [];
+    if (/รวมหนี้สินทั้งหมด/.test(txt_(r[3]))) { tot = num_(r[4]); return; }
+    const no = num_(r[0]), d = ymdOf_(r[1]), amt = num_(r[4]);
+    if (no == null || !d || amt == null) return;
+    const vendor = txt_(r[3]);
+    out.ap.push({asof, no, date:d, doc:txt_(r[2]), vendor, cat:AP_CAT(vendor), amount:r2(amt)}); n++;
+  });
+  const sum = out.ap.filter(x => x.asof === asof).reduce((s,x)=>s+x.amount,0);
+  if (tot != null && Math.abs(tot-sum) > 1) out.warnings.push('ชีต '+sn+': ผลรวมรายใบ '+r2(sum)+' ไม่เท่ากับ “รวมหนี้สินทั้งหมด” '+r2(tot));
+  if (n) out.apAsof.push(asof);
+}
+
 function thMon(ym){ if(!ym) return '—'; return TH_MON[+ym.slice(5,7)-1]+' '+String(+ym.slice(0,4)+543).slice(2); }
 
 
-return {parse401, parse407, reconcile, categorize, CAT, NOT_OPS};
+return {parse401, parse407, reconcile, categorize, CAT, NOT_OPS, parseMonthly, kindMonthly_};
 })();
