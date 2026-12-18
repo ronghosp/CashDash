@@ -4,6 +4,7 @@
  * 1.1.0: รับไฟล์ผ่านโฟลเดอร์ Google Drive — ตรวจวันละครั้ง (07:00) + ปุ่มประมวลผลทันที + อีเมลสรุปถึง ผอ.
  *        ต้องเปิด Services › Drive API และใช้ไฟล์ Parse.gs คู่กัน
  * 1.2.0: แผน / สิ่งที่ต้องทำ (ชีต Plans — ผู้บริหารเท่านั้น) + แผนรับ-จ่ายเงินสำหรับคาดการณ์เงินคงเหลือ
+ * 1.4.0: เก็บไฟล์ในโฟลเดอร์ “ประมวลผลแล้ว” 1 เดือน แล้วย้ายลงถังขยะเอง (trigger cleanupDone วันละครั้ง ตี 3 — ล้างไฟล์อย่างเดียว ไม่อ่านไฟล์)
  * 1.3.2: ปุ่มประมวลผลกดได้เสมอ + ปุ่มตรวจโฟลเดอร์ (หน้าเว็บ)
  * 1.3.1: เลิกตรวจโฟลเดอร์อัตโนมัติทุกวัน — ผอ. กด “ประมวลผลตอนนี้” เอง (ลบ trigger เดิมให้อัตโนมัติ)
  * 1.3.0: รายงานการเงินรายเดือน (เงินคงเหลือรายสัปดาห์ / รับ-จ่ายเงินบำรุงรายเดือน / หนี้ค้างชำระรายใบ) วางในโฟลเดอร์ Drive เดียวกัน
@@ -13,7 +14,7 @@
  * Login: Gmail + OTP ทางอีเมล → จำเครื่อง 30 วัน → PIN 6 หลัก ทุก 8 ชั่วโมง
  * วิธีติดตั้ง: ดู README.md
  */
-const VERSION = '1.3.3';   // 1.3.3: ส่ง log OTP เข้า OTP Monitor
+const VERSION = '1.4.0';   // 1.4.0: ลบไฟล์ที่ประมวลผลแล้วเกิน 1 เดือนอัตโนมัติ
 const TZ = 'Asia/Bangkok';
 const APP = 'Dashboard เงินคงเหลือ รพ.ร้องกวาง';
 
@@ -237,6 +238,7 @@ function boot_(u){
 function loadAll(token, webUrl){
   const u = auth_(token,['admin','finance']);
   stopDaily_();
+  try { ensureCleanup_(); } catch(e){}
   const p = PropertiesService.getScriptProperties();
   if (webUrl && /^https:\/\//.test(webUrl) && p.getProperty('WEB_URL') !== webUrl) p.setProperty('WEB_URL', String(webUrl).slice(0,300));
   return boot_(u);
@@ -389,9 +391,10 @@ function setupDrive_(){
   const p = PropertiesService.getScriptProperties();
   let inbox = folder_('FOLDER_ID'), done = folder_('DONE_ID');
   if (!inbox) { inbox = DriveApp.createFolder('CashDash รับไฟล์ 401-407 รพ.ร้องกวาง'); p.setProperty('FOLDER_ID', inbox.getId());
-    inbox.setDescription('การเงินวางไฟล์ Excel 401 (สมุดเงินสด) และ 407 (เงินคงเหลือประจำวัน) และรายงานการเงินรายเดือนไว้ที่นี่ — ผอ. กดประมวลผลที่หน้าเว็บ แล้วระบบย้ายไฟล์ไปโฟลเดอร์ ประมวลผลแล้ว'); }
-  if (!done) { done = inbox.createFolder('ประมวลผลแล้ว'); p.setProperty('DONE_ID', done.getId()); }
+    inbox.setDescription(INBOX_DESC_); }
+  if (!done) { done = inbox.createFolder('ประมวลผลแล้ว'); p.setProperty('DONE_ID', done.getId()); done.setDescription(DONE_DESC_); }
   stopDaily_(true);   // v1.3.1: ไม่ตั้งเวลาอ่านอัตโนมัติ
+  ensureCleanup_();   // v1.4.0: ตั้งเวลาล้างไฟล์เก่า (ไม่อ่านไฟล์)
   return inbox;
 }
 function shareFolder_(email, on){
@@ -407,7 +410,8 @@ function inboxFiles_(){
 function driveInfo_(){
   const f = folder_('FOLDER_ID'); if (!f) return {ready:false};
   let last = null; try { last = JSON.parse(PropertiesService.getScriptProperties().getProperty('DRIVE_LAST')||'null'); } catch(e){}
-  return {ready:true, url:f.getUrl(), files: inboxFiles_().map(x=>({name:x.getName(), updated:Utilities.formatDate(x.getLastUpdated(),TZ,'yyyy-MM-dd HH:mm')})), last:last};
+  let clean = null; try { clean = JSON.parse(PropertiesService.getScriptProperties().getProperty('CLEAN_LAST')||'null'); } catch(e){}
+  return {ready:true, url:f.getUrl(), files: inboxFiles_().map(x=>({name:x.getName(), updated:Utilities.formatDate(x.getLastUpdated(),TZ,'yyyy-MM-dd HH:mm')})), last:last, keepDays:KEEP_DAYS, clean:clean};
 }
 /* แปลง Excel เป็น Google Sheet ชั่วคราว อ่านค่าทุกชีต แล้วทิ้งไฟล์ชั่วคราว */
 function readXlsx_(file){
@@ -434,6 +438,59 @@ function stopDaily_(force){
   if (!force && p.getProperty('NO_DAILY')) return;
   try { ScriptApp.getProjectTriggers().filter(t=>t.getHandlerFunction()==='dailyDrive').forEach(t=>ScriptApp.deleteTrigger(t)); p.setProperty('NO_DAILY','1'); } catch(e){}
 }
+/* ======================= v1.4.0: ล้างไฟล์ในโฟลเดอร์ “ประมวลผลแล้ว” ======================= */
+// ข้อมูลอยู่ในชีตแล้ว ไฟล์ในโฟลเดอร์นี้เป็นต้นฉบับที่ระบบไม่อ่านซ้ำ → เก็บไว้ KEEP_DAYS วัน แล้วย้ายลงถังขยะ (Drive เก็บในถังขยะอีก 30 วัน กู้คืนได้)
+// อายุไฟล์นับจากเวลาประมวลผลที่ระบบเติมหน้าชื่อไฟล์ (yyyyMMdd-HHmm) · ไฟล์ชั่วคราว _tmp_ ที่ค้างนับจากเวลาแก้ไขล่าสุด (เกิน 1 วัน)
+// ไฟล์อื่นที่ไม่มีเวลาประมวลผลในชื่อ ระบบไม่แตะ · แตะเฉพาะไฟล์ในโฟลเดอร์ DONE_ID ไม่แตะโฟลเดอร์ โฟลเดอร์รับไฟล์ หรือชีต
+const KEEP_DAYS = 30;
+const INBOX_DESC_ = 'การเงินวางไฟล์ Excel 401 (สมุดเงินสด) และ 407 (เงินคงเหลือประจำวัน) และรายงานการเงินรายเดือนไว้ที่นี่ — ผอ. กดประมวลผลที่หน้าเว็บ แล้วระบบย้ายไฟล์ไปโฟลเดอร์ ประมวลผลแล้ว · ไฟล์ที่ประมวลผลแล้วเก็บไว้ 1 เดือน แล้วระบบลบเอง (อยู่ในถังขยะ Drive ต่ออีก 30 วัน กู้คืนได้)';
+const DONE_DESC_ = 'ไฟล์ที่ระบบ CashDash ประมวลผลแล้ว (ข้อมูลบันทึกในชีตแล้ว) — เก็บไว้ 1 เดือนนับจากวันประมวลผลที่หน้าชื่อไฟล์ แล้วระบบย้ายลงถังขยะเอง (กู้คืนได้อีก 30 วัน)';
+function stampDate_(name){
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2}) /.exec(String(name||''));
+  if (!m) return null;
+  const d = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5]);
+  return isNaN(d.getTime()) || d.getMonth() !== +m[2]-1 ? null : d;
+}
+function cleanupDone_(by){
+  const r = {ts:nowTxt_(), trashed:[], failed:[], kept:0, skipped:0};
+  const done = folder_('DONE_ID');
+  if (!done) return r;
+  const now = Date.now(), cut = now - KEEP_DAYS*864e5, tmpCut = now - 864e5, it = done.getFiles();
+  while (it.hasNext()) {
+    const f = it.next(); if (f.isTrashed()) continue;
+    const name = f.getName(), d = stampDate_(name);
+    let old;
+    if (d) old = d.getTime() < cut;
+    else if (/^_tmp_/.test(name)) old = f.getLastUpdated().getTime() < tmpCut;
+    else { r.skipped++; continue; }
+    if (!old) { r.kept++; continue; }
+    try { f.setTrashed(true); r.trashed.push(name); } catch(e) { r.failed.push(name+' — '+String(e.message||e)); }
+  }
+  const p = PropertiesService.getScriptProperties(), failKey = r.failed.length ? sha_(r.failed.join('|')) : '';
+  if (r.trashed.length || (failKey && failKey !== p.getProperty('CLEAN_FAIL'))) audit_(by, 'ลบไฟล์ประมวลผลแล้วเกิน '+KEEP_DAYS+' วัน',
+    'ย้ายลงถังขยะ '+r.trashed.length+' ไฟล์'+(r.trashed.length?': '+r.trashed.join(', '):'')+(r.failed.length?' · ลบไม่ได้ '+r.failed.length+' ไฟล์: '+r.failed.join(' | '):''));
+  try { p.setProperty('CLEAN_FAIL', failKey); p.setProperty('CLEAN_LAST', JSON.stringify({ts:r.ts, trashed:r.trashed.length, failed:r.failed.length, kept:r.kept, skipped:r.skipped})); } catch(e){}
+  return r;
+}
+// trigger วันละครั้ง — ล้างไฟล์เก่าอย่างเดียว ไม่อ่านไฟล์ ไม่ประมวลผล
+function cleanupDone(){ cleanupDone_('ระบบ (ล้างไฟล์อัตโนมัติ)'); }
+// ตั้ง trigger + ข้อความโฟลเดอร์ + ล้างครั้งแรก (ทำครั้งเดียว ถูกเรียกจาก loadAll / setup / ประมวลผล)
+function ensureCleanup_(force){
+  const p = PropertiesService.getScriptProperties();
+  if (!force && p.getProperty('CLEAN_V') === '1') return;
+  if (!folder_('DONE_ID')) return;
+  try {
+    if (!ScriptApp.getProjectTriggers().some(t=>t.getHandlerFunction()==='cleanupDone'))
+      ScriptApp.newTrigger('cleanupDone').timeBased().everyDays(1).atHour(3).inTimezone(TZ).create();
+    try { const inbox = folder_('FOLDER_ID'); if (inbox) inbox.setDescription(INBOX_DESC_); } catch(e){}
+    try { folder_('DONE_ID').setDescription(DONE_DESC_); } catch(e){}
+    p.setProperty('CLEAN_V','1');
+  } catch(e) { return; }
+  cleanupDone_('ระบบ (ล้างครั้งแรก v'+VERSION+')');
+}
+// รันเองใน Apps Script ได้ ถ้าต้องการตั้งใหม่/ล้างทันที
+function setupCleanup(){ ensureCleanup_(true); return PropertiesService.getScriptProperties().getProperty('CLEAN_LAST'); }
+
 function processDriveNow(token){
   const u = auth_(token,['admin','finance']);
   const rep = processDrive_('Google Drive (กดโดย '+u.email+')');
@@ -480,6 +537,7 @@ function processDrive_(by){
     } catch(e) { rep.errors.push({file:m, msg:String(e.message||e)}); }
   });
   saveLast_(rep);
+  try { ensureCleanup_(); cleanupDone_(by); } catch(e){}
   if (rep.processed.length || rep.monthly.length || rep.errors.length || (rep.waiting.length && by.indexOf('อัตโนมัติ')>=0)) mailReport_(rep);
   return rep;
 }

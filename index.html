@@ -576,7 +576,7 @@ function thMon(ym){ if(!ym) return '—'; return TH_MON[+ym.slice(5,7)-1]+' '+St
 </script>
 <script>
 /* ===================== STATE ===================== */
-const VERSION='v1.3.3';
+const VERSION='v1.4.0';
 /* ▼▼ ใส่ URL ของ GAS Web App (Deploy › Web app › Execute as: Me › Who has access: Anyone) ▼▼ */
 const API_URL='https://script.google.com/macros/s/AKfycby1xw1Xm2yQ1vT2_xm-Jllnam9GHvszDeG3O6crK9l8kCmOo8sxxqSb_tbYLh44rASa8A/exec';
 let TOKEN='',W=null,D=null,X=null,CUR='dash',SELM='',UP=null,TXF={q:'',mon:'',type:'',cat:'',ops:'all',n:300},CH={};
@@ -905,6 +905,8 @@ function driveCard(){
   if(!v.ready)return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><div class="msg wn">ยังไม่ได้ตั้งค่าโฟลเดอร์ — ผู้ดูแลต้องเปิด Drive API ใน Apps Script แล้วรัน setup ใหม่ (ดู README)</div></div>';
   const L=v.last;
   return '<div class="card"><h3>📁 รับไฟล์ทาง Google Drive</h3><p class="sub">การเงินวางไฟล์ 401 และ 407 ของเดือนเดียวกันใน <a href="'+esc(v.url)+'" target="_blank" rel="noopener">โฟลเดอร์รับไฟล์</a> · กด <b>ประมวลผลตอนนี้</b> เมื่อต้องการอ่านไฟล์ ระบบบันทึกข้อมูล ย้ายไฟล์ไปโฟลเดอร์ “ประมวลผลแล้ว” และส่งอีเมลสรุปถึง ผอ. (ไม่มีการอ่านอัตโนมัติ)</p>'+
+    '<p class="sub">ไฟล์ในโฟลเดอร์ “ประมวลผลแล้ว” เก็บไว้ '+(v.keepDays>=30&&v.keepDays%30===0?(v.keepDays/30)+' เดือน':(v.keepDays||30)+' วัน')+' นับจากวันประมวลผล แล้วระบบย้ายลงถังขยะ Drive เอง (กู้คืนได้อีก 30 วัน) · ข้อมูลที่บันทึกแล้วในระบบไม่หาย'+
+      (v.clean?' · ล้างล่าสุด '+esc(v.clean.ts)+' ('+(v.clean.trashed?'ลบ '+v.clean.trashed+' ไฟล์':'ไม่มีไฟล์ครบกำหนด')+(v.clean.failed?', <span class="neg">ลบไม่ได้ '+v.clean.failed+' ไฟล์ ดูประวัติการใช้งาน</span>':'')+')':'')+'</p>'+
     '<div class="row"><b>ไฟล์รอประมวลผล '+v.files.length+' ไฟล์</b><span style="flex:1"></span><button class="btn s gh" onclick="loadData()" title="ดึงรายชื่อไฟล์ในโฟลเดอร์ใหม่">🔄 ตรวจโฟลเดอร์</button><button class="btn s" onclick="runDrive()">▶ ประมวลผลตอนนี้</button></div>'+
     (v.files.length?'<ul style="margin:6px 0 0;padding-left:1.2em">'+v.files.map(f=>'<li>'+esc(f.name)+' <span class="hint">· แก้ไขล่าสุด '+esc(f.updated)+'</span></li>').join('')+'</ul>':'')+
     (L?'<div class="hint" style="margin-top:8px">รอบล่าสุด '+esc(L.ts)+' · '+esc(L.by)+(L.processed&&L.processed.length?' · บันทึก '+L.processed.map(thMon).join(', '):'')+
